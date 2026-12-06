@@ -14,7 +14,7 @@
  * Content-Security-Policy is script-src 'self' and inline scripts are blocked.
  */
 (function () {
-  var BOOT = '2026-11-17b';
+  var BOOT = '2026-12-06';
   var started = Date.now();
   window.__sapnetBoot = { at: started, build: BOOT, errors: [] };
 

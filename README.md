@@ -298,6 +298,32 @@ to tell a configuration problem from a slow export:
 { "ok": true, "redcapConfigured": true, "dataSource": "redcap" }
 ```
 
+### `/api/health` — the fast probe
+
+`/api/diagnostics` runs a full export, so when the export is what is failing, the
+diagnostic fails with it. `/api/health` asks REDCap three cheap questions per source
+instead and answers in about a second whatever the project's size:
+
+- `content=version` — does this URL and token work at all?
+- a one-record export — does the token have API Export rights?
+- `content=exportFieldNames` — which instrument is this, and how wide?
+
+It separates the cases the dashboard cannot tell apart on its own, and each failure
+carries the fix:
+
+| What it reports | Meaning |
+|---|---|
+| `redcapConfigured: false` | No source configured. Set the variables and redeploy with **Clear cache and deploy site** |
+| `REDCap rejected the token` | Wrong token, or no API Export rights. It also reports the length set, against the 32 a REDCap token has |
+| `Could not reach REDCap` | Wrong URL, or REDCap is behind a firewall Netlify cannot reach |
+| `field names match none of the known instruments` | Every row would be skipped. Regenerate the field map |
+| every source `ok: true`, dashboard still on demo data | Nothing is broken — the export is too slow. See below |
+
+A source with more than 400 fields per record carries a warning, because that is the
+usual reason a full export does not finish in time.
+
+No token, or any part of one, appears in the response.
+
 ### A 502 from /api/observations: the export is too slow
 
 A 502 after twenty-odd seconds means the functions are deployed and working, reached
@@ -460,11 +486,47 @@ npm run check             # parse-check every module and function
 
 | Tab | What it answers |
 |---|---|
+| **Weekly report** | The circulated report, generated from the data — the default page |
 | **Overview** | The whole record at once — monthly stacked area across every year, a year-on-year seasonal overlay on a common calendar, a day-by-day calendar heatmap, and taxon rankings with sparklines |
 | **Week** | One drum rotation: the tape, stacked daily bars, the day ledger, the network that week |
 | **Month** | 3-day rolling mean by category, taxon ranking, risk-band breakdown |
 | **Quarter** | 7-day rolling mean — season shape rather than weather noise |
 | **Year** | Calendar heatmap, season descriptors by the 95% cumulative method, year-on-year integrals |
+
+### The weekly report
+
+The report is the page the dashboard opens on, because it is the thing the network
+actually circulates. It reproduces the format of the Word report, one week at a time,
+built from whatever data is loaded:
+
+- **Week number** follows SAPNET's continuous numbering — week 1 is the week beginning
+  Monday 12 August 2019 — so the heading matches the circulated document. 31 August 2026
+  is week 369, as it is in the file you sent.
+- **Site paragraphs** are generated, not templated: the band word comes from the
+  published reference ranges, and the taxa named are those actually seen that week, with
+  the dominant tree named once and the rest listed after it.
+- **Sites with no data appear anyway**, saying so. A week with no valid sampling day
+  reports no mean, because no sampling and nothing in the air are different things.
+- **Every paragraph is editable in place.** Click into it and type; edits are kept in
+  that browser per week, so a reviewer's wording survives a refresh and a week change.
+  They are not sent anywhere — clearing site data clears them.
+- **Download .doc** hands back the week's report as a Word-openable file named
+  `SAPNET_Week_<n>_<date>.doc`, with the edits in it.
+- The **daily means table** and the **reference range table** carry band markers and the
+  unit note, in the same order as the circulated report.
+
+Reference ranges used (particles per cubic metre of air, daily mean):
+
+| | Low | Moderate | High |
+|---|---|---|---|
+| Grass | 0–5 | 6–20 | 21–200 |
+| Trees | 0–15 | 16–90 | 91–1500 |
+| Weeds | 0–10 | 10–50 | 51–500 |
+| Moulds | 0–900 | 900–2500 | 2500–25000 |
+
+These are the network's own published ranges, taken from the circulated report. They
+drive the band word in every view, not only the report, so changing them in
+`public/assets/data.js` (`BANDS` and `REFERENCE_RANGES`) changes the whole dashboard.
 
 The tab lives in the URL hash (`/#quarter`), so a particular view can be linked or
 bookmarked. **Jump to** moves to any date in the record; `|←` and `→|` go to the earliest
@@ -625,6 +687,9 @@ public/assets/styles.css         design tokens, layout, print rules for PDF repo
 public/assets/data.js            source resolution, risk bands, demo generator
 public/assets/charts.js          SVG charts and tables, no charting library
 public/assets/app.js             state, period windows, rendering, CSV export
+public/assets/report.js          the weekly report: week numbering, prose, tables
+public/assets/boot.js            loads the bundle, reports a failure in plain words
+public/assets/bundle.js          generated — the modules above, transpiled to ES2015
 public/data/observations.sample.json   worked example of the data contract
 public/data/taxa.json            taxon names, so any schema renders readable labels
 netlify/functions/observations.js       REDCap proxy, schema detection, v2 transform
@@ -643,11 +708,21 @@ scripts/build-grid-map.mjs       regenerates the prospective grid field map
 scripts/build-taxa.mjs           regenerates both taxon reference copies
 scripts/build-legacy-map.mjs     regenerates the superseded legacy field map
 scripts/audit-retrospective.mjs  audits the archive's free-text columns
+scripts/build-bundle.mjs         bundles the modules to ES2015 (npm run build)
+scripts/build-archive.mjs        freezes the retrospective export to public/data
+scripts/build-standalone.mjs     the one-file offline build
+scripts/build-artifact.mjs       the same, minus downloads and printing
 ```
 
-No build step, no npm dependencies, no charting library. Everything is hand-rolled SVG,
-which means nothing to patch when a transitive dependency is deprecated, and the whole
-site is a handful of files a future maintainer can read.
+The only build dependency is esbuild, which bundles the ES modules down to ES2015 so the
+page runs on older browsers — this was the cause of the blank-screen problem, and the
+bundle is what fixed it. No charting library and no runtime dependencies: every chart is
+hand-rolled SVG, so there is nothing to patch when a transitive dependency is deprecated,
+and the site is a handful of files a future maintainer can read.
+
+Run `npm run build` after changing anything under `public/assets/`, and commit the
+regenerated `bundle.js` — Netlify runs the build too, but committing it keeps the
+one-file builds in step.
 
 ---
 

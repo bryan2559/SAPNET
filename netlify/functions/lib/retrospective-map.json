@@ -6,18 +6,19 @@
     "Durban",
     "George",
     "Gqeberha",
-    "Johannesburg Central",
+    "JHB Central",
     "Kimberley",
-    "Pretoria"
+    "Pretoria",
+    "Potchefstroom"
   ],
   "siteAliases": {
     "cpt": "Cape Town",
     "cape town uct": "Cape Town",
     "uct": "Cape Town",
-    "jhb": "Johannesburg Central",
-    "jhb central": "Johannesburg Central",
-    "johannesburg": "Johannesburg Central",
-    "joburg": "Johannesburg Central",
+    "jhb": "JHB Central",
+    "jhb central": "JHB Central",
+    "johannesburg": "JHB Central",
+    "joburg": "JHB Central",
     "pta": "Pretoria",
     "tshwane": "Pretoria",
     "bfn": "Bloemfontein",
@@ -27,7 +28,11 @@
     "pe": "Gqeberha",
     "port elizabeth": "Gqeberha",
     "nelson mandela bay": "Gqeberha",
-    "kim": "Kimberley"
+    "kim": "Kimberley",
+    "johannesburg central": "JHB Central",
+    "potch": "Potchefstroom",
+    "potchefstroom nwu": "Potchefstroom",
+    "nwu": "Potchefstroom"
   },
   "groupAliases": {
     "tree": 1,

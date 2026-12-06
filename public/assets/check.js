@@ -178,8 +178,9 @@
       if (err) {
         finish(r, 'fail', err.timeout
           ? 'No response within 40 s. The export is too slow for a serverless ' +
-            'function. Narrow it with <code>REDCAP_FILTER_&lt;KEY&gt;</code>, or ' +
-            'publish a snapshot instead.'
+            'function. <code>/api/health</code> probes each project without exporting ' +
+            'and will say which one. Then narrow it with ' +
+            '<code>REDCAP_FILTER_&lt;KEY&gt;</code>, or publish it as a static archive.'
           : 'Request failed: ' + esc(err.error), ms);
         return next();
       }

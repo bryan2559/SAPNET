@@ -31,6 +31,8 @@ function must(find, replace, label) {
 /* The sandbox refuses downloads and printing; do not offer buttons that cannot work. */
 must('<button class="btn" id="csv">Export CSV</button>\n', '', 'CSV button');
 must('        <button class="btn" id="print">Print</button>\n', '', 'print button');
+must('        <button class="btn" id="reportDoc" title="Download this week\'s report as a Word document">Download .doc</button>\n',
+  '', 'report .doc button');
 
 /* Their handlers would now throw on a null element and stop the rest of init. */
 must(`<script>\n`, `<script>\n// Hosted preview: the sandbox has no downloads and no printing, so those two
@@ -40,7 +42,7 @@ must(`<script>\n`, `<script>\n// Hosted preview: the sandbox has no downloads an
   document.getElementById = function (id) {
     var el = orig(id);
     if (el) return el;
-    if (id === 'csv' || id === 'print') return document.createElement('button');
+    if (id === 'csv' || id === 'print' || id === 'reportDoc') return document.createElement('button');
     return el;
   };
 })();

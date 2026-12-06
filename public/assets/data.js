@@ -16,11 +16,40 @@
  * status: 1 complete · 2 partial · 3 not collected · 4 invalidated
  */
 
-/** Placeholder risk bands — replace with values signed off by the clinical advisory group. */
+/**
+ * Risk bands: SAPNET's own published reference ranges, as printed at the foot of
+ * the weekly report. Each entry is the upper bound of Low, Moderate and High;
+ * anything above the third is Very high.
+ *
+ *   Grass    Low 0-5       Moderate 6-20        High 21-200
+ *   Trees    Low 0-15      Moderate 16-90       High 91-1500
+ *   Weeds    Low 0-10      Moderate 10-50       High 51-500
+ *   Moulds   Low 0-900     Moderate 900-2500    High 2500-25000
+ *
+ * Units are particles per cubic metre.
+ *
+ * "pollen" and "all" are the dashboard's own composite filters, which the printed
+ * ranges do not cover. Pollen uses the tree range, since trees dominate the total
+ * at every site in practice; "all" uses the mould range for the same reason.
+ * Neither is a published SAPNET figure — treat the per-category bands as the
+ * authoritative ones.
+ */
 export const BANDS = {
-  1: [15, 90, 1500], 2: [10, 30, 100], 3: [10, 50, 500],
-  4: [500, 3000, 15000], pollen: [20, 100, 1000], all: [500, 3000, 15000]
+  1: [15, 90, 1500],       // trees
+  2: [5, 20, 200],         // grass
+  3: [10, 50, 500],        // weeds
+  4: [900, 2500, 25000],   // moulds
+  pollen: [15, 90, 1500],
+  all: [900, 2500, 25000]
 };
+
+/** The reference table printed at the foot of every weekly report. */
+export const REFERENCE_RANGES = [
+  { label: 'Grass',  low: '0–5',    moderate: '6–20',      high: '21–200' },
+  { label: 'Trees',  low: '0–15',   moderate: '16–90',     high: '91–1500' },
+  { label: 'Weeds',  low: '0–10',   moderate: '10–50',     high: '51–500' },
+  { label: 'Moulds', low: '0–900',  moderate: '900–2500',  high: '2500–25000' }
+];
 export const BANDNAME = ['Low', 'Moderate', 'High', 'Very high'];
 
 export const bandOf = (v, key) => {
@@ -264,8 +293,9 @@ const DEMO_TAXA = [
 const DEMO_SITES = {
   'Cape Town': [1.15, .85, 1.05, .8], 'Bloemfontein': [.75, 1.25, .95, .55],
   'Durban': [.7, 1.05, .8, 1.7], 'George': [.95, 1.0, .85, 1.25],
-  'Gqeberha': [.9, 1.1, 1.0, .95], 'Johannesburg Central': [1.25, 1.15, 1.05, .85],
-  'Kimberley': [.6, 1.1, 1.2, .5], 'Pretoria': [1.35, 1.05, 1.0, .9]
+  'Gqeberha': [.9, 1.1, 1.0, .95], 'JHB Central': [1.25, 1.15, 1.05, .85],
+  'Kimberley': [.6, 1.1, 1.2, .5], 'Pretoria': [1.35, 1.05, 1.0, .9],
+  'Potchefstroom': [1.6, .9, .95, .8]
 };
 const REASONS = { 1: 'Trap or equipment failure', 2: 'Power outage', 3: 'Slide damaged or lost',
   4: 'No staff available', 5: 'Slide not yet read', 6: 'Other (see notes)' };

@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/assets/styles.css?v=202611171303">
+<link rel="stylesheet" href="/assets/styles.css?v=202612060051">
 </head>
 <body>
 <div id="tip" role="tooltip" aria-hidden="true"></div>
@@ -65,11 +65,13 @@
     <div id="about" hidden>
       <p id="basisNote" class="callout ok" hidden></p>
       <p id="srcWarn" class="callout warn" hidden></p>
+      <p id="provNote" class="callout warn" hidden></p>
     </div>
     <p id="joinWarn" class="callout warn" hidden></p>
 
     <div class="tabs" role="tablist">
-      <button class="tab" role="tab" data-p="overview" aria-selected="true">Overview</button>
+      <button class="tab" role="tab" data-p="report" aria-selected="true">Weekly report</button>
+      <button class="tab" role="tab" data-p="overview" aria-selected="false">Overview</button>
       <button class="tab" role="tab" data-p="week" aria-selected="false">Week</button>
       <button class="tab" role="tab" data-p="month" aria-selected="false">Month</button>
       <button class="tab" role="tab" data-p="quarter" aria-selected="false">Quarter</button>
@@ -82,6 +84,7 @@
         <input type="date" id="jump" aria-label="Jump to date">
         <button class="btn icon" id="first" title="Earliest data" aria-label="Earliest data">|←</button>
         <button class="btn icon" id="last" title="Latest data" aria-label="Latest data">→|</button>
+        <button class="btn" id="reportDoc" title="Download this week's report as a Word document">Download .doc</button>
         <button class="btn" id="refresh" title="Re-export from REDCap now">&#8635; Refresh</button>
         <button class="btn" id="csv">Export CSV</button>
         <button class="btn" id="print">Print</button>
@@ -113,8 +116,10 @@
     </div>
 
     <footer>
-      Risk bands are placeholders and must be set by the network's clinical advisory group before public
-      release. Season descriptors use the 95% cumulative method (2.5% to 97.5% of the annual integral).
+      Risk bands are SAPNET's published reference ranges, as printed at the foot of the weekly report.
+      The composite &ldquo;total pollen&rdquo; and &ldquo;pollen + spores&rdquo; filters are the dashboard's own and have no
+      published range; the per-category bands are the authoritative ones. Season descriptors use the
+      95% cumulative method (2.5% to 97.5% of the annual integral).
       <br><span class="stamp">Check release status before citing</span>
       <span style="margin-left:10px"><a href="/check.html" style="color:var(--ink-3)">Connection check</a></span>
     </footer>
@@ -122,6 +127,6 @@
 
 </div>
 <script src="/assets/boot.js"></script>
-<script src="/assets/bundle.js?v=202611171303"></script>
+<script src="/assets/bundle.js?v=202612060051"></script>
 </body>
 </html>

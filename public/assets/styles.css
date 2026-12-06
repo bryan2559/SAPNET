@@ -240,3 +240,66 @@ footer{margin-top:36px;padding-top:18px;border-top:1px solid var(--rule);font-si
   .g2,.g32{grid-template-columns:1fr 1fr}
   @page{margin:13mm}
 }
+
+/* ============================================================
+   The weekly report
+   Set as a document rather than a dashboard panel: serif body,
+   measured line length, and a print layout that matches the
+   circulated Word file.
+   ============================================================ */
+.report{background:var(--surface-1);border:1px solid var(--rule);border-radius:var(--r);
+  padding:36px 44px 42px;box-shadow:var(--shadow);margin:16px auto 0;max-width:980px}
+@media(max-width:700px){.report{padding:22px 20px 26px}}
+
+.rhead{display:flex;justify-content:space-between;align-items:flex-start;gap:24px;
+  padding-bottom:16px;border-bottom:2px solid var(--ink-1);margin-bottom:22px;flex-wrap:wrap}
+.rweek{font-family:var(--serif);font-size:30px;font-weight:600;letter-spacing:-.02em;line-height:1}
+.rdate{font-size:14px;color:var(--ink-2);margin-top:5px}
+.rbrand{font-family:var(--serif);font-size:19px;font-weight:600;text-align:right;line-height:1.25}
+.rbrand span{color:var(--series-3)}
+.rbrand .rsub{font-family:var(--sans);font-size:11px;font-weight:500;color:var(--ink-3);
+  letter-spacing:.06em;text-transform:uppercase}
+
+.report h3{font-family:var(--sans);font-size:12px;font-weight:700;letter-spacing:.1em;
+  text-transform:uppercase;color:var(--ink-3);margin:0 0 7px;display:flex;align-items:center;gap:9px}
+.rsummary{margin-bottom:24px;padding-bottom:20px;border-bottom:1px solid var(--rule)}
+.rsite{margin-bottom:17px}
+.rsite h3{color:var(--ink-1);font-size:14px;letter-spacing:.02em;text-transform:none;
+  font-family:var(--serif);font-weight:600}
+
+/* Editable paragraphs: visibly editable on hover, unobtrusive at rest. */
+.rtext{font-family:var(--serif);font-size:15px;line-height:1.62;color:var(--ink-1);
+  margin:0;border-radius:5px;padding:3px 7px;margin-left:-7px;
+  border:1px solid transparent;transition:background .14s,border-color .14s}
+.rtext:hover{background:var(--surface-2);border-color:var(--rule)}
+.rtext:focus{outline:none;background:var(--surface-1);border-color:var(--series-1);
+  box-shadow:0 0 0 3px rgba(42,120,214,.13)}
+.edited{font-family:var(--sans);font-size:9.5px;font-weight:700;letter-spacing:.08em;
+  text-transform:uppercase;color:var(--series-1);border:1px solid var(--series-1);
+  border-radius:999px;padding:1px 7px}
+
+.rtablewrap,.rrefwrap{margin-top:26px;padding-top:20px;border-top:1px solid var(--rule)}
+.report-table th .sub{font-weight:400;text-transform:none;letter-spacing:0;font-size:9.5px;
+  color:var(--ink-3)}
+.report-table td:first-child{font-weight:600}
+.report-table td.n{font-family:var(--mono);font-size:13px}
+.warnnum{color:var(--serious)}
+
+/* Band marker beside each number: colour plus a tooltip, never colour alone —
+   the number itself always carries the value. */
+.rb{display:inline-block;width:7px;height:7px;border-radius:2px;margin-right:7px;vertical-align:1px}
+.rb0{background:var(--good)} .rb1{background:var(--warning)}
+.rb2{background:var(--serious)} .rb3{background:var(--critical)}
+
+.ref-table{max-width:520px}
+.ref-table td.n{font-family:var(--mono);text-align:right}
+.unit{font-size:12px;color:var(--ink-3);margin:10px 0 0}
+
+@media print{
+  .report{border:0;box-shadow:none;padding:0;background:#fff}
+  .rhead{border-bottom:2px solid #000}
+  .rtext{border-color:transparent!important;background:transparent!important;padding:0;margin-left:0}
+  .rsite,.rsummary,.rtablewrap,.rrefwrap{break-inside:avoid}
+  .edited{display:none}
+  .report-table,.ref-table{font-size:10px}
+}

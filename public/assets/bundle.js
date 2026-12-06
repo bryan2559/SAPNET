@@ -42,12 +42,22 @@
   // public/assets/data.js
   var BANDS = {
     1: [15, 90, 1500],
-    2: [10, 30, 100],
+    // trees
+    2: [5, 20, 200],
+    // grass
     3: [10, 50, 500],
-    4: [500, 3e3, 15e3],
-    pollen: [20, 100, 1e3],
-    all: [500, 3e3, 15e3]
+    // weeds
+    4: [900, 2500, 25e3],
+    // moulds
+    pollen: [15, 90, 1500],
+    all: [900, 2500, 25e3]
   };
+  var REFERENCE_RANGES = [
+    { label: "Grass", low: "0\u20135", moderate: "6\u201320", high: "21\u2013200" },
+    { label: "Trees", low: "0\u201315", moderate: "16\u201390", high: "91\u20131500" },
+    { label: "Weeds", low: "0\u201310", moderate: "10\u201350", high: "51\u2013500" },
+    { label: "Moulds", low: "0\u2013900", moderate: "900\u20132500", high: "2500\u201325000" }
+  ];
   var BANDNAME = ["Low", "Moderate", "High", "Very high"];
   var bandOf = (v, key) => {
     const t = BANDS[key] || BANDS.pollen;
@@ -239,9 +249,10 @@
     "Durban": [0.7, 1.05, 0.8, 1.7],
     "George": [0.95, 1, 0.85, 1.25],
     "Gqeberha": [0.9, 1.1, 1, 0.95],
-    "Johannesburg Central": [1.25, 1.15, 1.05, 0.85],
+    "JHB Central": [1.25, 1.15, 1.05, 0.85],
     "Kimberley": [0.6, 1.1, 1.2, 0.5],
-    "Pretoria": [1.35, 1.05, 1, 0.9]
+    "Pretoria": [1.35, 1.05, 1, 0.9],
+    "Potchefstroom": [1.6, 0.9, 0.95, 0.8]
   };
   var REASONS = {
     1: "Trap or equipment failure",
@@ -837,16 +848,282 @@
     return `<div class="legend">` + keys.map((k) => `<span><i class="${line ? "ln" : ""}" style="background:${CAT[k].c}"></i>${CAT[k].n}</span>`).join("") + `</div>`;
   }
 
+  // public/assets/report.js
+  var WEEK1_START = Date.UTC(2019, 7, 12);
+  function weekNumberOf(ts) {
+    return Math.floor((mondayOf(ts) - WEEK1_START) / (7 * DAY)) + 1;
+  }
+  function mondayOf(ts) {
+    const d = new Date(ts);
+    const dow = (d.getUTCDay() + 6) % 7;
+    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - dow);
+  }
+  var MONTHS = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December"
+  ];
+  function weekRangeLabel(startTs) {
+    const a = new Date(startTs), b = new Date(startTs + 6 * DAY);
+    const am = MONTHS[a.getUTCMonth()], bm = MONTHS[b.getUTCMonth()];
+    const ay = a.getUTCFullYear(), by = b.getUTCFullYear();
+    if (ay !== by) return `${a.getUTCDate()} ${am} ${ay}\u2013${b.getUTCDate()} ${bm} ${by}`;
+    if (am !== bm) return `${a.getUTCDate()} ${am}\u2013${b.getUTCDate()} ${bm} ${by}`;
+    return `${a.getUTCDate()}\u2013${b.getUTCDate()} ${bm} ${by}`;
+  }
+  var esc2 = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  var BAND_WORD = ["low", "moderate", "high", "very high"];
+  function taxonPhrase(t) {
+    if (!t) return "";
+    let common = (t.common || "").trim();
+    if (common && /^[A-Z][a-z]/.test(common) && !/\s[A-Z]/.test(common)) {
+      common = common.charAt(0).toLowerCase() + common.slice(1);
+    }
+    return common ? `${common} (${t.sci})` : t.sci;
+  }
+  function sentenceList(items) {
+    if (!items.length) return "";
+    if (items.length === 1) return items[0];
+    return items.slice(0, -1).join(", ") + " and " + items[items.length - 1];
+  }
+  function someOf(items, max = 3) {
+    if (items.length <= max) return sentenceList(items);
+    const rest = items.length - max;
+    return `${items.slice(0, max).join(", ")} and ${rest} other site${rest === 1 ? "" : "s"}`;
+  }
+  function siteWeek(days, T) {
+    const valid = days.filter((d) => d.status !== 3);
+    if (!valid.length) {
+      const lost2 = days.filter((d) => d.status === 3);
+      return {
+        valid: 0,
+        total: days.length,
+        lost: lost2.length,
+        pendingRead: days.filter((d) => d.pendingRead).length,
+        reasons: [...new Set(lost2.map((d) => d.reasonLabel).filter(Boolean))],
+        means: null,
+        taxa: null
+      };
+    }
+    const sum = { 1: 0, 2: 0, 3: 0, 4: 0 };
+    const taxaSum = /* @__PURE__ */ new Map();
+    for (const d of valid) {
+      const c = byCat(d, T);
+      if (c) for (const k of [1, 2, 3, 4]) sum[k] += c[k];
+      for (const code in d.counts) {
+        taxaSum.set(+code, (taxaSum.get(+code) || 0) + d.counts[code]);
+      }
+    }
+    const means = {};
+    for (const k of [1, 2, 3, 4]) means[k] = sum[k] / valid.length;
+    means.pollen = means[1] + means[2] + means[3];
+    const taxa = { 1: [], 2: [], 3: [], 4: [], 5: [], 9: [] };
+    for (const [code, s] of taxaSum) {
+      const t = T.get(code);
+      const cat = t ? t.category : Math.floor(code / 1e3);
+      if (!taxa[cat]) taxa[cat] = [];
+      taxa[cat].push({ code, mean: s / valid.length, t });
+    }
+    for (const k of Object.keys(taxa)) {
+      taxa[k].sort((a, b) => (a.t ? a.t.sci : "").localeCompare(b.t ? b.t.sci : ""));
+    }
+    const lost = days.filter((d) => d.status === 3);
+    return {
+      valid: valid.length,
+      total: days.length,
+      lost: lost.length,
+      pendingRead: days.filter((d) => d.pendingRead).length,
+      reasons: [...new Set(lost.map((d) => d.reasonLabel).filter(Boolean))],
+      means,
+      taxa
+    };
+  }
+  function siteParagraph(w) {
+    if (!w.means) {
+      return "No valid sample this week" + (w.reasons.length ? ` (${w.reasons.join("; ").toLowerCase()})` : "") + ".";
+    }
+    const parts = [];
+    const band = (k) => BAND_WORD[bandOf(w.means[k], String(k))];
+    const trees = w.taxa[1] || [];
+    if (trees.length) {
+      const sorted = [...trees].sort((a, b) => b.mean - a.mean);
+      const totalT = trees.reduce((a, b) => a + b.mean, 0);
+      const dominant = sorted.length > 1 && sorted[0].mean >= 0.4 * totalT && sorted[0].mean > 2 * sorted[1].mean ? sorted[0] : null;
+      if (dominant) {
+        const others = trees.filter((x) => x.code !== dominant.code).map((x) => taxonPhrase(x.t));
+        parts.push(`Tree concentrations were ${band(1)}, dominated by ${taxonPhrase(dominant.t)}` + (others.length ? `, and also included ${sentenceList(others)}.` : "."));
+      } else {
+        parts.push(`Tree concentrations were ${band(1)} and included ${sentenceList(trees.map((x) => taxonPhrase(x.t)))}.`);
+      }
+    } else {
+      parts.push(`Tree concentrations were ${band(1)}.`);
+    }
+    const grass = w.taxa[2] || [];
+    const namedGrass = grass.filter((x) => x.t && x.t.sci !== "Poaceae");
+    parts.push(namedGrass.length ? `Grasses were ${band(2)} and included ${sentenceList(namedGrass.map((x) => taxonPhrase(x.t)))}.` : `Grasses were ${band(2)}.`);
+    const weeds = w.taxa[3] || [];
+    parts.push(weeds.length ? `Weeds were ${band(3)} and included ${sentenceList(weeds.map((x) => taxonPhrase(x.t)))}.` : `Weeds were ${band(3)}.`);
+    const other = (w.taxa[5] || []).filter((x) => x.t);
+    if (other.length) {
+      parts.push(`${sentenceList(other.map((x) => taxonPhrase(x.t)))} were also seen.`);
+    }
+    parts.push(`Moulds were ${band(4)}.`);
+    if (w.lost) {
+      parts.push(`${w.lost} of ${w.total} days had no valid sample` + (w.reasons.length ? ` (${w.reasons.join("; ").toLowerCase()})` : "") + `, so means are over the ${w.valid} day${w.valid === 1 ? " that was" : "s that were"} counted.`);
+    }
+    return parts.join(" ");
+  }
+  function summaryParagraph(rows) {
+    const withData = rows.filter((r) => r.w.means);
+    if (!withData.length) return "No site recorded a valid sample this week.";
+    const sentences = [];
+    const high = (k) => withData.filter((r) => bandOf(r.w.means[k], String(k)) >= 2).sort((a, b) => b.w.means[k] - a.w.means[k]);
+    const hiTrees = high(1);
+    if (hiTrees.length) {
+      sentences.push(`Tree pollen was high or above at ${someOf(hiTrees.map((r) => r.site))}, peaking at ${fmt(hiTrees[0].w.means[1])} grains/m\xB3 in ${hiTrees[0].site}.`);
+    }
+    const treeTotals = /* @__PURE__ */ new Map();
+    for (const r of withData) {
+      for (const x of r.w.taxa[1] || []) {
+        if (!x.t) continue;
+        const prev = treeTotals.get(x.t.sci);
+        treeTotals.set(x.t.sci, { t: x.t, sum: (prev ? prev.sum : 0) + x.mean });
+      }
+    }
+    const topTree = [...treeTotals.values()].sort((a, b) => b.sum - a.sum)[0];
+    if (topTree) {
+      const phrase = taxonPhrase(topTree.t);
+      sentences.push(`${phrase.charAt(0).toUpperCase()}${phrase.slice(1)} was the most abundant tree across the network.`);
+    }
+    const hiGrass = high(2), hiWeed = high(3), hiMould = high(4);
+    if (hiGrass.length) sentences.push(`Grasses reached ${BAND_WORD[bandOf(hiGrass[0].w.means[2], "2")]} levels at ${someOf(hiGrass.map((r) => r.site))}.`);
+    if (hiWeed.length) sentences.push(`A weed peak was seen at ${someOf(hiWeed.map((r) => r.site))}.`);
+    if (hiMould.length) sentences.push(`Moulds were ${BAND_WORD[bandOf(hiMould[0].w.means[4], "4")]} at ${someOf(hiMould.map((r) => r.site))}.`);
+    if (sentences.length <= 1) {
+      sentences.push("Concentrations were low to moderate across the rest of the network.");
+    }
+    return sentences.join(" ");
+  }
+  function bandCell(value, key) {
+    if (value === null) return '<td class="n muted">\u2014</td>';
+    const b = bandOf(value, key);
+    return `<td class="n"><span class="rb rb${b}" title="${BANDNAME[b]}"></span>${fmt(value)}</td>`;
+  }
+  function reportTable(rows) {
+    return `<table class="report-table"><thead><tr>
+      <th>Sampling site</th>
+      <th style="text-align:right">Overall pollen<br><span class="sub">daily mean</span></th>
+      <th style="text-align:right">Tree<br><span class="sub">daily mean</span></th>
+      <th style="text-align:right">Grass<br><span class="sub">daily mean</span></th>
+      <th style="text-align:right">Weed<br><span class="sub">daily mean</span></th>
+      <th style="text-align:right">Overall mould<br><span class="sub">daily mean</span></th>
+      <th style="text-align:right">Days</th>
+    </tr></thead><tbody>` + rows.map((r) => {
+      const w = r.w;
+      if (!w.means) {
+        return `<tr><td>${esc2(r.site)}</td><td class="n muted" colspan="5">No valid sample</td><td class="n muted">0/${w.total}</td></tr>`;
+      }
+      return `<tr><td>${esc2(r.site)}</td>` + bandCell(w.means.pollen, "pollen") + bandCell(w.means[1], "1") + bandCell(w.means[2], "2") + bandCell(w.means[3], "3") + bandCell(w.means[4], "4") + `<td class="n${w.valid < w.total ? " warnnum" : ""}">${w.valid}/${w.total}</td></tr>`;
+    }).join("") + `</tbody></table>`;
+  }
+  function referenceTable() {
+    return `<table class="ref-table"><thead><tr><th></th><th>Low</th><th>Moderate</th><th>High</th></tr></thead><tbody>` + REFERENCE_RANGES.map(
+      (r) => `<tr><td><b>${r.label}</b></td><td class="n">${r.low}</td><td class="n">${r.moderate}</td><td class="n">${r.high}</td></tr>`
+    ).join("") + `</tbody></table><p class="unit">Unit: particles per cubic metre of air.</p>`;
+  }
+  function renderReport(rows, weekNo, startTs, notes = {}) {
+    const summary = notes.summary !== void 0 ? notes.summary : summaryParagraph(rows);
+    const sites = rows.map((r) => {
+      const drafted = siteParagraph(r.w);
+      const text = notes[r.site] !== void 0 ? notes[r.site] : drafted;
+      const edited = notes[r.site] !== void 0 && notes[r.site] !== drafted;
+      return `<section class="rsite">
+      <h3>${esc2(r.site)}${edited ? '<span class="edited" title="Edited by hand">edited</span>' : ""}</h3>
+      <p class="rtext" contenteditable="true" spellcheck="true"
+         data-site="${esc2(r.site)}">${esc2(text)}</p>
+    </section>`;
+    }).join("");
+    return `
+  <article class="report">
+    <header class="rhead">
+      <div>
+        <div class="rweek">Week ${weekNo}</div>
+        <div class="rdate">${weekRangeLabel(startTs)}</div>
+      </div>
+      <div class="rbrand">SAPNET<span>.</span><br><span class="rsub">Pollen and spore report</span></div>
+    </header>
+
+    <section class="rsummary">
+      <h3>Summary</h3>
+      <p class="rtext" contenteditable="true" spellcheck="true" data-site="summary">${esc2(summary)}</p>
+    </section>
+
+    ${sites}
+
+    <section class="rtablewrap">
+      <h3>Daily means by site</h3>
+      ${reportTable(rows)}
+    </section>
+
+    <section class="rrefwrap">
+      <h3>Reference range</h3>
+      ${referenceTable()}
+    </section>
+  </article>`;
+  }
+
   // public/assets/app.js
   var DB = null;
   var state = {
     site: null,
-    period: "overview",
+    period: "report",
     key: "pollen",
     dataset: "all",
     anchor: /* @__PURE__ */ new Date(),
     theme: null
   };
+  var REPORT_ORDER = [
+    "Cape Town",
+    "JHB Central",
+    "Pretoria",
+    "Bloemfontein",
+    "Kimberley",
+    "Durban",
+    "Gqeberha",
+    "George",
+    "Potchefstroom"
+  ];
+  var NOTES_KEY = "sapnet-report-notes";
+  function allNotes() {
+    try {
+      return JSON.parse(localStorage.getItem(NOTES_KEY) || "{}");
+    } catch (e) {
+      return {};
+    }
+  }
+  function notesFor(weekNo) {
+    return allNotes()["w" + weekNo] || {};
+  }
+  function saveNote(weekNo, key, text) {
+    try {
+      const all = allNotes();
+      const w = all["w" + weekNo] || (all["w" + weekNo] = {});
+      w[key] = text;
+      localStorage.setItem(NOTES_KEY, JSON.stringify(all));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
   var $ = (id) => document.getElementById(id);
   function applyTheme(t) {
     state.theme = t;
@@ -916,6 +1193,13 @@
   function windowDays() {
     const a = state.anchor, y = a.getUTCFullYear(), all = allDays();
     let from, to, label;
+    if (state.period === "report") {
+      const startTs = mondayOf(a.getTime());
+      from = new Date(startTs);
+      to = new Date(startTs + 6 * DAY);
+      label = `Week ${weekNumberOf(startTs)} \xB7 ${weekRangeLabel(startTs)}`;
+      return { from, to, label, days: all.filter((d) => d.ts >= startTs && d.ts <= startTs + 6 * DAY) };
+    }
     if (state.period === "overview") {
       if (!all.length) return { from: a, to: a, label: "Full record", days: [] };
       from = new Date(all[0].ts);
@@ -1078,7 +1362,14 @@
     $("periodLbl").textContent = label;
     const j = $("jump");
     if (j) j.value = from.toISOString().slice(0, 10);
+    const isReport = state.period === "report";
     const overview = state.period === "overview";
+    const doc = $("reportDoc");
+    if (doc) doc.hidden = !isReport;
+    if (isReport) {
+      renderReportView(from.getTime());
+      return;
+    }
     $("navgroup").querySelectorAll(".step").forEach((b) => b.hidden = overview);
     joinNotice(days);
     if (!days.length) {
@@ -1223,6 +1514,53 @@
     </div>`;
     }
   }
+  function renderReportView(startTs) {
+    const T = DB.taxaByCode;
+    const weekNo = weekNumberOf(startTs);
+    const endTs = startTs + 6 * DAY;
+    const known = new Set(DB.sites);
+    const order = [
+      ...REPORT_ORDER.filter((s) => known.has(s)),
+      ...DB.sites.filter((s) => !REPORT_ORDER.includes(s))
+    ];
+    const rows = order.map((site) => {
+      let days = (DB.bySite.get(site) || []).filter((d) => d.ts >= startTs && d.ts <= endTs);
+      if (state.dataset !== "all") days = days.filter((d) => (d.dataset || "primary") === state.dataset);
+      return { site, w: siteWeek(days, T) };
+    });
+    $("tapewrap").hidden = true;
+    $("tiles").innerHTML = "";
+    joinNotice(rows.flatMap((r) => (DB.bySite.get(r.site) || []).filter((d) => d.ts >= startTs && d.ts <= endTs)));
+    const withData = rows.filter((r) => r.w.means).length;
+    if (!withData) {
+      const { lo, hi } = span(null);
+      $("views").innerHTML = `<div class="empty">
+      <p>No site recorded a sample in <b>week ${weekNo}</b> (${weekRangeLabel(startTs)}).</p>
+      ${lo === null ? "" : `<p class="muted">Data available ${new Date(lo).toISOString().slice(0, 10)}
+        to ${new Date(hi).toISOString().slice(0, 10)}.</p>
+        <button class="btn" data-goto="${new Date(hi).toISOString().slice(0, 10)}">Go to the latest week</button>`}
+    </div>`;
+      const b = $("views").querySelector("[data-goto]");
+      if (b) b.onclick = () => {
+        state.anchor = /* @__PURE__ */ new Date(b.dataset.goto + "T00:00:00Z");
+        render();
+      };
+      return;
+    }
+    $("views").innerHTML = renderReport(rows, weekNo, startTs, notesFor(weekNo));
+    $("views").querySelectorAll(".rtext[contenteditable]").forEach((el) => {
+      el.addEventListener("blur", () => {
+        const key = el.dataset.site;
+        const text = el.textContent.trim();
+        const row = rows.find((r) => r.site === key);
+        const drafted = key === "summary" ? summaryParagraph(rows) : siteParagraph(row.w);
+        if (text === drafted) return;
+        if (!saveNote(weekNo, key, text)) {
+          console.warn("Could not save the edit; this browser blocks local storage.");
+        }
+      });
+    });
+  }
   function sourceLine() {
     const badge = $("srcBadge");
     if (DB.source === "redcap") {
@@ -1238,11 +1576,18 @@
     $("srcNote").textContent = DB.source === "redcap" ? `Refreshed ${new Date(DB.generatedAt).toLocaleString("en-ZA")}` : DB.source === "file" ? "Committed snapshot." : "No REDCap connection configured \u2014 showing synthetic data.";
     if (DB.liveError) {
       $("srcWarn").hidden = false;
-      $("srcWarn").innerHTML = `<b>Live REDCap data could not be loaded, so this is not your data.</b> ${DB.liveError} Check <code>/api/diagnostics</code> for the reason.`;
+      $("srcWarn").innerHTML = `<b>Live REDCap data could not be loaded, so this is not your data.</b> ${DB.liveError}. Open <code>/api/health</code> \u2014 it probes each REDCap project in about a second and names the cause.`;
+      $("about").hidden = false;
+      $("aboutToggle").setAttribute("aria-expanded", "true");
+    } else if (DB.source === "demo") {
+      $("srcWarn").hidden = false;
+      $("srcWarn").className = "callout info";
+      $("srcWarn").innerHTML = "<b>These are demonstration figures, not SAPNET data.</b> The site has no REDCap connection configured. In Netlify, under Site configuration &rarr; Environment variables, set <code>REDCAP_URL</code>, <code>REDCAP_SOURCES</code> and a <code>REDCAP_TOKEN_&lt;KEY&gt;</code> for each project, then redeploy with <b>Clear cache and deploy site</b> \u2014 environment variables are read at build time, so an existing deploy will not pick them up. <code>/api/health</code> confirms whether they arrived.";
       $("about").hidden = false;
       $("aboutToggle").setAttribute("aria-expanded", "true");
     } else {
       $("srcWarn").hidden = true;
+      $("srcWarn").className = "callout warn";
     }
   }
   function refreshNow() {
@@ -1277,6 +1622,45 @@
         btn.innerHTML = label;
       }, 2500);
     });
+  }
+  function downloadReport() {
+    const art = document.querySelector(".report");
+    if (!art) return;
+    const { from } = windowDays();
+    const weekNo = weekNumberOf(from.getTime());
+    const style = `
+    body{font-family:Georgia,serif;font-size:11pt;line-height:1.5;color:#000}
+    h1{font-size:18pt;margin:0 0 2pt} h2{font-size:11pt;margin:14pt 0 3pt}
+    .meta{font-size:10pt;color:#444;margin:0 0 14pt}
+    p{margin:0 0 9pt}
+    table{border-collapse:collapse;width:100%;font-size:10pt;margin-top:6pt}
+    th,td{border:1px solid #999;padding:4pt 6pt;text-align:left}
+    th{background:#eee} td.n,th.n{text-align:right}
+    .unit{font-size:9pt;color:#444}`;
+    const paras = [...art.querySelectorAll(".rsummary, .rsite")].map((sec) => {
+      const h = sec.querySelector("h3");
+      const t = sec.querySelector(".rtext");
+      return `<h2>${h ? h.childNodes[0].textContent.trim() : ""}</h2><p>${t ? t.textContent.trim() : ""}</p>`;
+    }).join("");
+    const tables = [...art.querySelectorAll(".rtablewrap, .rrefwrap")].map((sec) => {
+      const h = sec.querySelector("h3");
+      const tbl = sec.querySelector("table");
+      const unit = sec.querySelector(".unit");
+      return `<h2>${h ? h.textContent.trim() : ""}</h2>` + (tbl ? tbl.outerHTML.replace(/<span class="rb[^"]*"[^>]*><\/span>/g, "") : "") + (unit ? `<p class="unit">${unit.textContent}</p>` : "");
+    }).join("");
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8">
+    <title>SAPNET week ${weekNo}</title><style>${style}</style></head><body>
+    <h1>SAPNET pollen and spore report</h1>
+    <p class="meta">Week ${weekNo} &middot; ${weekRangeLabel(from.getTime())}</p>
+    ${paras}${tables}
+    </body></html>`;
+    const name = `SAPNET_Week_${weekNo}_${from.toISOString().slice(0, 10)}.doc`;
+    const blob = new Blob(["\uFEFF", html], { type: "application/msword" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1e3);
   }
   function exportCsv() {
     var _a;
@@ -1337,13 +1721,14 @@
   }
   function shift(dir) {
     const a = state.anchor, y = a.getUTCFullYear(), m = a.getUTCMonth();
-    if (state.period === "week") state.anchor = new Date(a.getTime() + dir * 7 * DAY);
+    if (state.period === "report" || state.period === "week")
+      state.anchor = new Date(a.getTime() + dir * 7 * DAY);
     else if (state.period === "month") state.anchor = new Date(Date.UTC(y, m + dir, 15));
     else if (state.period === "quarter") state.anchor = new Date(Date.UTC(y, m + dir * 3, 15));
     else if (state.period === "year") state.anchor = new Date(Date.UTC(y + dir, 6, 1));
     render();
   }
-  var BUILD = "2026-11-17";
+  var BUILD = "2026-12-06";
   function init() {
     return __async(this, null, function* () {
       window.__sapnetStarted = Date.now();
@@ -1380,7 +1765,12 @@
       state.site = DB.sites[0];
       const siteDays = DB.bySite.get(state.site) || [];
       const last = siteDays.length ? siteDays[siteDays.length - 1] : null;
-      state.anchor = last ? new Date(last.ts) : /* @__PURE__ */ new Date();
+      let newest = null;
+      for (const arr of DB.bySite.values()) {
+        const l = arr.length ? arr[arr.length - 1] : null;
+        if (l && (!newest || l.ts > newest)) newest = l.ts;
+      }
+      state.anchor = new Date(newest || (last ? last.ts : Date.now()));
       const sel = $("siteSel");
       DB.sites.forEach((s) => {
         const o = document.createElement("option");
@@ -1425,12 +1815,12 @@
         $("basisNote").className = (DB.conversionFactorsInUse || []).length > 1 ? "callout warn" : "callout ok";
       }
       if (DB.provisional && DB.provisionalReason) {
-        $("srcWarn").hidden = false;
-        $("srcWarn").textContent = DB.provisionalReason;
+        $("provNote").hidden = false;
+        $("provNote").textContent = DB.provisionalReason;
       }
-      const PERIODS = ["overview", "week", "month", "quarter", "year"];
+      const PERIODS = ["report", "overview", "week", "month", "quarter", "year"];
       function setPeriod(p, push = true) {
-        if (!PERIODS.includes(p)) p = "overview";
+        if (!PERIODS.includes(p)) p = "report";
         state.period = p;
         document.querySelectorAll(".tab").forEach((x) => x.setAttribute("aria-selected", String(x.dataset.p === p)));
         if (push && location.hash.slice(1) !== p) location.hash = p;
@@ -1449,6 +1839,7 @@
       $("prev").onclick = () => shift(-1);
       $("next").onclick = () => shift(1);
       $("refresh").onclick = refreshNow;
+      $("reportDoc").onclick = downloadReport;
       $("csv").onclick = exportCsv;
       $("print").onclick = () => window.print();
       $("aboutToggle").onclick = (e) => {
@@ -1493,7 +1884,7 @@
       if (stamp) stamp.textContent = `Build ${BUILD} \xB7 check release status before citing`;
       $("loading").remove();
       $("app").hidden = false;
-      setPeriod(location.hash.slice(1) || "overview", false);
+      setPeriod(location.hash.slice(1) || "report", false);
     });
   }
   init().catch((err) => {

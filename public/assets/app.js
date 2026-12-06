@@ -4,12 +4,44 @@ import {
   longSeries, seasonalOverlay, calendarYears, taxonTable, seasonTable, ledger, legend
 } from './charts.js';
 import { bandOf } from './data.js';
+import {
+  renderReport, siteWeek, weekNumberOf, weekStartOf, mondayOf, weekRangeLabel,
+  siteParagraph, summaryParagraph
+} from './report.js';
 
 let DB = null;
 const state = {
-  site: null, period: 'overview', key: 'pollen', dataset: 'all',
+  site: null, period: 'report', key: 'pollen', dataset: 'all',
   anchor: new Date(), theme: null
 };
+
+/** The reporting order used in the circulated document. */
+const REPORT_ORDER = ['Cape Town', 'JHB Central', 'Pretoria', 'Bloemfontein',
+  'Kimberley', 'Durban', 'Gqeberha', 'George', 'Potchefstroom'];
+
+/**
+ * Hand-written edits to the drafted paragraphs, per week.
+ *
+ * The draft states what the data shows; the interpretation a palynologist adds is
+ * not in the data and never will be. Those edits are kept in this browser only —
+ * localStorage reaches no other viewer and never returns to Claude — so the report
+ * carries an export so a finished week can be saved or circulated.
+ */
+const NOTES_KEY = 'sapnet-report-notes';
+function allNotes() {
+  try { return JSON.parse(localStorage.getItem(NOTES_KEY) || '{}'); }
+  catch (e) { return {}; }
+}
+function notesFor(weekNo) { return allNotes()['w' + weekNo] || {}; }
+function saveNote(weekNo, key, text) {
+  try {
+    const all = allNotes();
+    const w = all['w' + weekNo] || (all['w' + weekNo] = {});
+    w[key] = text;
+    localStorage.setItem(NOTES_KEY, JSON.stringify(all));
+    return true;
+  } catch (e) { return false; }
+}
 const $ = id => document.getElementById(id);
 
 /* ============================================================ theme */
@@ -86,6 +118,13 @@ function allDays() {
 function windowDays() {
   const a = state.anchor, y = a.getUTCFullYear(), all = allDays();
   let from, to, label;
+  if (state.period === 'report') {
+    // The report covers the whole network, so the site filter does not apply here.
+    const startTs = mondayOf(a.getTime());
+    from = new Date(startTs); to = new Date(startTs + 6 * DAY);
+    label = `Week ${weekNumberOf(startTs)} · ${weekRangeLabel(startTs)}`;
+    return { from, to, label, days: all.filter(d => d.ts >= startTs && d.ts <= startTs + 6 * DAY) };
+  }
   if (state.period === 'overview') {
     if (!all.length) return { from: a, to: a, label: 'Full record', days: [] };
     from = new Date(all[0].ts); to = new Date(all[all.length - 1].ts);
@@ -260,7 +299,17 @@ function render() {
   $('periodLbl').textContent = label;
   const j = $('jump'); if (j) j.value = from.toISOString().slice(0, 10);
 
+  const isReport = state.period === 'report';
   const overview = state.period === 'overview';
+
+  // The .doc download writes the weekly report; it has nothing to produce elsewhere.
+  const doc = $('reportDoc'); if (doc) doc.hidden = !isReport;
+
+  if (isReport) {
+    renderReportView(from.getTime());
+    return;
+  }
+
   $('navgroup').querySelectorAll('.step').forEach(b => b.hidden = overview);
 
   joinNotice(days);
@@ -417,6 +466,64 @@ function render() {
   }
 }
 
+/**
+ * The weekly report: one page covering the whole network for one SAPNET week.
+ *
+ * Every site in the reporting order appears, including those with no data, because
+ * a site missing from the table reads as "nothing in the air" when it means
+ * "nothing was recorded" — and the difference matters to anyone acting on it.
+ */
+function renderReportView(startTs) {
+  const T = DB.taxaByCode;
+  const weekNo = weekNumberOf(startTs);
+  const endTs = startTs + 6 * DAY;
+
+  const known = new Set(DB.sites);
+  const order = [...REPORT_ORDER.filter(s => known.has(s)),
+                 ...DB.sites.filter(s => !REPORT_ORDER.includes(s))];
+
+  const rows = order.map(site => {
+    let days = (DB.bySite.get(site) || []).filter(d => d.ts >= startTs && d.ts <= endTs);
+    if (state.dataset !== 'all') days = days.filter(d => (d.dataset || 'primary') === state.dataset);
+    return { site, w: siteWeek(days, T) };
+  });
+
+  $('tapewrap').hidden = true;
+  $('tiles').innerHTML = '';
+  joinNotice(rows.flatMap(r => (DB.bySite.get(r.site) || [])
+    .filter(d => d.ts >= startTs && d.ts <= endTs)));
+
+  const withData = rows.filter(r => r.w.means).length;
+  if (!withData) {
+    const { lo, hi } = span(null);
+    $('views').innerHTML = `<div class="empty">
+      <p>No site recorded a sample in <b>week ${weekNo}</b> (${weekRangeLabel(startTs)}).</p>
+      ${lo === null ? '' : `<p class="muted">Data available ${new Date(lo).toISOString().slice(0, 10)}
+        to ${new Date(hi).toISOString().slice(0, 10)}.</p>
+        <button class="btn" data-goto="${new Date(hi).toISOString().slice(0, 10)}">Go to the latest week</button>`}
+    </div>`;
+    const b = $('views').querySelector('[data-goto]');
+    if (b) b.onclick = () => { state.anchor = new Date(b.dataset.goto + 'T00:00:00Z'); render(); };
+    return;
+  }
+
+  $('views').innerHTML = renderReport(rows, weekNo, startTs, notesFor(weekNo));
+
+  // Paragraph edits are saved when focus leaves; a reset puts the draft back.
+  $('views').querySelectorAll('.rtext[contenteditable]').forEach(el => {
+    el.addEventListener('blur', () => {
+      const key = el.dataset.site;
+      const text = el.textContent.trim();
+      const row = rows.find(r => r.site === key);
+      const drafted = key === 'summary' ? summaryParagraph(rows) : siteParagraph(row.w);
+      if (text === drafted) return;              // unchanged: keep the live draft
+      if (!saveNote(weekNo, key, text)) {
+        console.warn('Could not save the edit; this browser blocks local storage.');
+      }
+    });
+  });
+}
+
 /** The badge, the timestamp and the failure banner. Called on load and after a refresh. */
 function sourceLine() {
   const badge = $('srcBadge');
@@ -441,11 +548,29 @@ function sourceLine() {
   if (DB.liveError) {
     $('srcWarn').hidden = false;
     $('srcWarn').innerHTML = `<b>Live REDCap data could not be loaded, so this is not your data.</b> ` +
-      `${DB.liveError} Check <code>/api/diagnostics</code> for the reason.`;
+      `${DB.liveError}. Open <code>/api/health</code> — it probes each REDCap project ` +
+      `in about a second and names the cause.`;
+    $('about').hidden = false;
+    $('aboutToggle').setAttribute('aria-expanded', 'true');
+  } else if (DB.source === 'demo') {
+    // The API answered "not configured". That is not an error, so it gets no red
+    // banner — but saying only "showing synthetic data" leaves the viewer with
+    // nothing to act on. Name the variables that are missing.
+    $('srcWarn').hidden = false;
+    $('srcWarn').className = 'callout info';
+    $('srcWarn').innerHTML =
+      '<b>These are demonstration figures, not SAPNET data.</b> The site has no REDCap ' +
+      'connection configured. In Netlify, under Site configuration &rarr; Environment ' +
+      'variables, set <code>REDCAP_URL</code>, <code>REDCAP_SOURCES</code> and a ' +
+      '<code>REDCAP_TOKEN_&lt;KEY&gt;</code> for each project, then redeploy with ' +
+      '<b>Clear cache and deploy site</b> — environment variables are read at build time, ' +
+      'so an existing deploy will not pick them up. <code>/api/health</code> confirms ' +
+      'whether they arrived.';
     $('about').hidden = false;
     $('aboutToggle').setAttribute('aria-expanded', 'true');
   } else {
     $('srcWarn').hidden = true;
+    $('srcWarn').className = 'callout warn';
   }
 }
 
@@ -489,6 +614,61 @@ async function refreshNow() {
   setTimeout(() => { btn.disabled = false; btn.innerHTML = label; }, 2500);
 }
 
+/**
+ * Download the week's report as a Word document.
+ *
+ * Word opens HTML saved as .doc, which keeps the headings, paragraphs and tables
+ * editable — the point being that this slots into the existing routine, where the
+ * report is circulated as a Word file, rather than asking anyone to change it.
+ */
+function downloadReport() {
+  const art = document.querySelector('.report');
+  if (!art) return;
+  const { from } = windowDays();
+  const weekNo = weekNumberOf(from.getTime());
+
+  const style = `
+    body{font-family:Georgia,serif;font-size:11pt;line-height:1.5;color:#000}
+    h1{font-size:18pt;margin:0 0 2pt} h2{font-size:11pt;margin:14pt 0 3pt}
+    .meta{font-size:10pt;color:#444;margin:0 0 14pt}
+    p{margin:0 0 9pt}
+    table{border-collapse:collapse;width:100%;font-size:10pt;margin-top:6pt}
+    th,td{border:1px solid #999;padding:4pt 6pt;text-align:left}
+    th{background:#eee} td.n,th.n{text-align:right}
+    .unit{font-size:9pt;color:#444}`;
+
+  const paras = [...art.querySelectorAll('.rsummary, .rsite')].map(sec => {
+    const h = sec.querySelector('h3');
+    const t = sec.querySelector('.rtext');
+    return `<h2>${h ? h.childNodes[0].textContent.trim() : ''}</h2>` +
+           `<p>${t ? t.textContent.trim() : ''}</p>`;
+  }).join('');
+
+  const tables = [...art.querySelectorAll('.rtablewrap, .rrefwrap')].map(sec => {
+    const h = sec.querySelector('h3');
+    const tbl = sec.querySelector('table');
+    const unit = sec.querySelector('.unit');
+    return `<h2>${h ? h.textContent.trim() : ''}</h2>` +
+      (tbl ? tbl.outerHTML.replace(/<span class="rb[^"]*"[^>]*><\/span>/g, '') : '') +
+      (unit ? `<p class="unit">${unit.textContent}</p>` : '');
+  }).join('');
+
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8">
+    <title>SAPNET week ${weekNo}</title><style>${style}</style></head><body>
+    <h1>SAPNET pollen and spore report</h1>
+    <p class="meta">Week ${weekNo} &middot; ${weekRangeLabel(from.getTime())}</p>
+    ${paras}${tables}
+    </body></html>`;
+
+  const name = `SAPNET_Week_${weekNo}_${from.toISOString().slice(0, 10)}.doc`;
+  const blob = new Blob(['\ufeff', html], { type: 'application/msword' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
 /* ============================================================ export */
 function exportCsv() {
   const { days, label } = windowDays();
@@ -521,7 +701,8 @@ function exportCsv() {
 /* ============================================================ wiring */
 function shift(dir) {
   const a = state.anchor, y = a.getUTCFullYear(), m = a.getUTCMonth();
-  if (state.period === 'week') state.anchor = new Date(a.getTime() + dir * 7 * DAY);
+  if (state.period === 'report' || state.period === 'week')
+    state.anchor = new Date(a.getTime() + dir * 7 * DAY);
   else if (state.period === 'month') state.anchor = new Date(Date.UTC(y, m + dir, 15));
   else if (state.period === 'quarter') state.anchor = new Date(Date.UTC(y, m + dir * 3, 15));
   else if (state.period === 'year') state.anchor = new Date(Date.UTC(y + dir, 6, 1));
@@ -529,7 +710,7 @@ function shift(dir) {
 }
 
 /** Build identity, so it is always possible to tell which version is actually live. */
-const BUILD = '2026-11-17';
+const BUILD = '2026-12-06';
 
 async function init() {
   // Tell the boot guard the module is alive, so it stops waiting to report a
@@ -570,7 +751,14 @@ async function init() {
   // Array.prototype.at is ES2022; index arithmetic works in every browser.
   const siteDays = DB.bySite.get(state.site) || [];
   const last = siteDays.length ? siteDays[siteDays.length - 1] : null;
-  state.anchor = last ? new Date(last.ts) : new Date();
+  // Open on the most recent week anywhere in the network, so the report that
+  // appears first is the one most likely to be wanted.
+  let newest = null;
+  for (const arr of DB.bySite.values()) {
+    const l = arr.length ? arr[arr.length - 1] : null;
+    if (l && (!newest || l.ts > newest)) newest = l.ts;
+  }
+  state.anchor = new Date(newest || (last ? last.ts : Date.now()));
 
   const sel = $('siteSel');
   DB.sites.forEach(s => { const o = document.createElement('option'); o.value = o.textContent = s; sel.append(o); });
@@ -609,14 +797,16 @@ async function init() {
     $('basisNote').className = (DB.conversionFactorsInUse || []).length > 1 ? 'callout warn' : 'callout ok';
   }
   if (DB.provisional && DB.provisionalReason) {
-    $('srcWarn').hidden = false;
-    $('srcWarn').textContent = DB.provisionalReason;
+    // Its own element: srcWarn carries the connection status, and the two used to
+    // overwrite each other, so whichever ran last silently won.
+    $('provNote').hidden = false;
+    $('provNote').textContent = DB.provisionalReason;
   }
 
   // The view lives in the URL hash, so a particular tab can be linked or bookmarked.
-  const PERIODS = ['overview', 'week', 'month', 'quarter', 'year'];
+  const PERIODS = ['report', 'overview', 'week', 'month', 'quarter', 'year'];
   function setPeriod(p, push = true) {
-    if (!PERIODS.includes(p)) p = 'overview';
+    if (!PERIODS.includes(p)) p = 'report';
     state.period = p;
     document.querySelectorAll('.tab').forEach(x =>
       x.setAttribute('aria-selected', String(x.dataset.p === p)));
@@ -630,6 +820,7 @@ async function init() {
   $('prev').onclick = () => shift(-1);
   $('next').onclick = () => shift(1);
   $('refresh').onclick = refreshNow;
+  $('reportDoc').onclick = downloadReport;
   $('csv').onclick = exportCsv;
   $('print').onclick = () => window.print();
   $('aboutToggle').onclick = e => {
@@ -663,7 +854,7 @@ async function init() {
 
   $('loading').remove();
   $('app').hidden = false;
-  setPeriod(location.hash.slice(1) || 'overview', false);
+  setPeriod(location.hash.slice(1) || 'report', false);
 }
 
 init().catch(err => {

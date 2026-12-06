@@ -59,7 +59,7 @@ const CATEGORY = {
  */
 const V2_SITES = {
   1: 'Cape Town', 2: 'Bloemfontein', 3: 'Durban', 4: 'George',
-  5: 'Gqeberha', 6: 'Johannesburg Central', 7: 'Kimberley', 8: 'Pretoria'
+  5: 'Gqeberha', 6: 'JHB Central', 7: 'Kimberley', 8: 'Pretoria'
 };
 
 let cache = { at: 0, payload: null, diagnostics: null };
