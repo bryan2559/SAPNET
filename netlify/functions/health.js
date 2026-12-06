@@ -135,6 +135,41 @@ async function probe(source) {
           `returns 502, narrow it with REDCAP_FILTER_${source.key} or publish it as a ` +
           `static archive (npm run archive).`;
       }
+
+      // 4. How big is the export going to be?
+      //
+      // "Is it configured" was never the question once the connection worked — the
+      // question is whether the export fits in the function's budget. Pulling the
+      // record-id column alone is cheap, and rows x fields predicts that well.
+      const idField = fields[0];
+      if (idField) {
+        const t0 = Date.now();
+        const ids = await redcapPost(source.url, {
+          token: source.token, content: 'record', format: 'csv', type: 'flat',
+          returnFormat: 'json', rawOrLabel: 'raw', 'fields[0]': idField
+        }, PROBE_TIMEOUT_MS);
+        out.idColumnMs = Date.now() - t0;
+        if (ids.status === 200) {
+          const rows = ids.text.trim().split('\n').length - 1;
+          out.recordCount = rows;
+          out.estimatedCells = rows * out.fieldCount;
+          // One column took idColumnMs; the full export carries fieldCount of them.
+          // The real ratio is kinder than linear, but an order of magnitude is enough
+          // to tell "comfortable" from "hopeless".
+          out.fullExportLikelyMs = Math.round(out.idColumnMs * Math.sqrt(out.fieldCount));
+          if (out.fullExportLikelyMs > 8000) {
+            out.ok = false;
+            out.problem = `This project is too slow to serve live. ${rows} records x ` +
+              `${out.fieldCount} fields; the id column alone took ${out.idColumnMs} ms, ` +
+              `so a full export is likely to need roughly ${Math.round(out.fullExportLikelyMs / 1000)} s ` +
+              `against a function budget of about 9 s.`;
+            out.fix = `Freeze this project: run "npm run archive", commit ` +
+              `public/data/archive.json, and drop ${source.key} from REDCAP_SOURCES. ` +
+              `The dashboard will serve it as a static file and keep the other project live.`;
+            return out;
+          }
+        }
+      }
     } catch (e) { /* field names are a nicety, not a requirement */ }
   }
 
@@ -163,7 +198,8 @@ exports.handler = async function (event) {
       schema: s.schema, priority: s.priority
     })),
     conversionFactor: Number(process.env.CONVERSION_FACTOR || 0.72),
-    timeoutMs: Number(process.env.REDCAP_TIMEOUT_MS || 20000),
+    perSourceTimeoutMs: Number(process.env.REDCAP_TIMEOUT_MS || 8500),
+    functionBudgetMs: Number(process.env.FUNCTION_BUDGET_MS || 9000),
     time: new Date().toISOString()
   };
 

@@ -324,14 +324,55 @@ usual reason a full export does not finish in time.
 
 No token, or any part of one, appears in the response.
 
+### Which project is too slow? `/api/health` now measures it
+
+Before changing anything, open `/api/health`. As well as checking the connection, it
+exports the record-id column of each project on its own and times it. From that and
+the field count it estimates how long a full export would need:
+
+```json
+{ "key": "RETRO", "recordCount": 18549, "fieldCount": 1082,
+  "idColumnMs": 2900, "fullExportLikelyMs": 95000,
+  "problem": "This project is too slow to serve live. …",
+  "fix": "Freeze this project: run \"npm run archive\" …" }
+```
+
+A `fullExportLikelyMs` over about 8000 means that project cannot be served live on any
+plan, and the archive split below is the answer rather than a larger timeout.
+
 ### A 502 from /api/observations: the export is too slow
 
-A 502 after twenty-odd seconds means the functions are deployed and working, reached
-REDCap, and ran out of time. Two things address it.
+A 502 after twenty-odd seconds — or "No response from /api/observations" in the
+browser — means the functions are deployed and working, reached REDCap, and ran out of
+time. Three things address it.
 
 **Sources are now fetched in parallel.** They used to run one after another, so two
 sources with an 8.5-second deadline each failed after 22 seconds without either being
 especially slow. In parallel each gets the full budget.
+
+**The function now stops itself and answers with what it has.** Netlify kills a
+synchronous function at 10 seconds on the entry plan and 26 on the plans above it, and
+when the platform does the killing you get a bare 502 that explains nothing. So the
+function keeps its own wall-clock budget, `FUNCTION_BUDGET_MS` (default 9000), returns
+whatever came back inside it, and flags the response `partial` with the name of the
+project that did not make it. One slow project no longer takes down a fast one, and
+the dashboard says on the page which project is missing from the figures rather than
+showing a hole as though it were the whole record.
+
+Three deadlines have to stay in this order, or a failure gets hidden behind a
+less informative one:
+
+| | Default | Must be |
+|---|---|---|
+| `REDCAP_TIMEOUT_MS` | 8500 | under the function budget |
+| `FUNCTION_BUDGET_MS` | 9000 | under the platform's function limit |
+| browser deadline (`LIVE_TIMEOUT_MS`, `data.js`) | 20000 | **over** the function budget |
+
+The browser's was 15 s against a 20 s function budget, so it gave up while the
+function was still working and reported "no response" instead of the function's own
+account of which project was slow. If your plan allows 26-second functions, raising
+`REDCAP_TIMEOUT_MS` to 22000 and `FUNCTION_BUDGET_MS` to 23000 gives a slow export
+more room without touching anything else.
 
 **Publish the archive as a static file.** The retrospective project holds one record
 per observation across several years. That is too much for REDCap to export inside a

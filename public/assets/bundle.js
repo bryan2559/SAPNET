@@ -88,7 +88,7 @@
       return /* @__PURE__ */ new Map();
     });
   }
-  var LIVE_TIMEOUT_MS = 15e3;
+  var LIVE_TIMEOUT_MS = 2e4;
   function loadData() {
     return __async(this, arguments, function* (onStatus = () => {
     }, opts = {}) {
@@ -128,6 +128,7 @@
         const merged = archive ? mergeSources(archive, live) : live;
         const db2 = yield index(merged);
         db2.archiveUsed = Boolean(archive);
+        if (live.partial) db2.partialSources = live.sourcesMissing || [];
         return db2;
       }
       if (liveError) console.warn("Live data unavailable:", liveError);
@@ -1561,6 +1562,7 @@
       });
     });
   }
+  var esc3 = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   function sourceLine() {
     const badge = $("srcBadge");
     if (DB.source === "redcap") {
@@ -1576,13 +1578,20 @@
     $("srcNote").textContent = DB.source === "redcap" ? `Refreshed ${new Date(DB.generatedAt).toLocaleString("en-ZA")}` : DB.source === "file" ? "Committed snapshot." : "No REDCap connection configured \u2014 showing synthetic data.";
     if (DB.liveError) {
       $("srcWarn").hidden = false;
-      $("srcWarn").innerHTML = `<b>Live REDCap data could not be loaded, so this is not your data.</b> ${DB.liveError}. Open <code>/api/health</code> \u2014 it probes each REDCap project in about a second and names the cause.`;
+      $("srcWarn").innerHTML = `<b>Live REDCap data could not be loaded, so this is not your data.</b> ${esc3(DB.liveError)}. Open <code>/api/health</code> \u2014 it probes each REDCap project in about a second and names the cause.`;
       $("about").hidden = false;
       $("aboutToggle").setAttribute("aria-expanded", "true");
     } else if (DB.source === "demo") {
       $("srcWarn").hidden = false;
       $("srcWarn").className = "callout info";
       $("srcWarn").innerHTML = "<b>These are demonstration figures, not SAPNET data.</b> The site has no REDCap connection configured. In Netlify, under Site configuration &rarr; Environment variables, set <code>REDCAP_URL</code>, <code>REDCAP_SOURCES</code> and a <code>REDCAP_TOKEN_&lt;KEY&gt;</code> for each project, then redeploy with <b>Clear cache and deploy site</b> \u2014 environment variables are read at build time, so an existing deploy will not pick them up. <code>/api/health</code> confirms whether they arrived.";
+      $("about").hidden = false;
+      $("aboutToggle").setAttribute("aria-expanded", "true");
+    } else if (DB.partialSources && DB.partialSources.length) {
+      const names = DB.partialSources.map((s) => s.label || s.dataset).join(", ");
+      $("srcWarn").hidden = false;
+      $("srcWarn").className = "callout warn";
+      $("srcWarn").innerHTML = `<b>Showing live data without ${names}.</b> That project did not finish exporting inside the function's budget, so everything below excludes it. <code>${esc3(DB.partialSources[0].error || "")}</code> Freeze the slow project with <code>npm run archive</code> and serve it as a static file, or raise <code>FUNCTION_BUDGET_MS</code> if your Netlify plan allows 26s functions.`;
       $("about").hidden = false;
       $("aboutToggle").setAttribute("aria-expanded", "true");
     } else {
@@ -1741,7 +1750,7 @@
       console.info(`SAPNET dashboard build ${BUILD}`);
       const watchdog = new Promise((resolve) => setTimeout(
         () => resolve({ __watchdog: true }),
-        3e4
+        4e4
       ));
       DB = yield Promise.race([
         loadData((msg) => {

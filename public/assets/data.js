@@ -93,12 +93,15 @@ async function taxonReference() {
  * watchdog in app.js. The graceful fallback should always win that race; the
  * watchdog is there for bugs, not for slow networks.
  *
- *   live 15s + snapshot 5s + taxa 5s = 25s worst case, against a 30s watchdog.
+ *   live 20s + archive 10s + taxa 5s = 35s worst case, against a 40s watchdog.
  *
- * The function aborts its own REDCap call at 8.5s, so a healthy API answers well
- * inside 15s whatever REDCap is doing.
+ * This deadline must always OUTLIVE the function's own. It did not: the browser gave
+ * up at 15s while the function was still working to its 20s budget, so the user saw
+ * "no response" instead of the function's own account of which project was slow. The
+ * function now stops itself at 9s and answers with whatever it has, and the browser
+ * waits long enough to hear it — including through a cold start.
  */
-const LIVE_TIMEOUT_MS = 15000;
+const LIVE_TIMEOUT_MS = 20000;
 
 export async function loadData(onStatus = () => {}, opts = {}) {
   onStatus('Contacting REDCap…');
@@ -150,6 +153,9 @@ export async function loadData(onStatus = () => {}, opts = {}) {
     const merged = archive ? mergeSources(archive, live) : live;
     const db = await index(merged);
     db.archiveUsed = Boolean(archive);
+    // The function answered, but not every project got back in time. Real data, with
+    // a hole in it — the dashboard has to say which project is missing.
+    if (live.partial) db.partialSources = live.sourcesMissing || [];
     return db;
   }
   if (liveError) console.warn('Live data unavailable:', liveError);

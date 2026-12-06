@@ -115,10 +115,12 @@ function readSources() {
  * default plan, 26 on others. The abort below must fire BEFORE that, or the function
  * is killed mid-request and returns a bare 502 with no explanation of its own.
  *
- * Sources are fetched in parallel, so this is the budget for the whole call rather
- * than per source. On the 10-second plan set REDCAP_TIMEOUT_MS=8500.
+ * Sources are fetched in parallel, so this is the per-source deadline; FUNCTION_BUDGET_MS
+ * below caps the call as a whole. The default is set for the 10-second plan, because a
+ * function killed by the platform cannot tell anyone why. On a 26-second plan,
+ * REDCAP_TIMEOUT_MS=22000 with FUNCTION_BUDGET_MS=23000 gives a slow export more room.
  */
-const REDCAP_TIMEOUT_MS = Number(process.env.REDCAP_TIMEOUT_MS || 20000);
+const REDCAP_TIMEOUT_MS = Number(process.env.REDCAP_TIMEOUT_MS || 8500);
 
 async function redcapExport(url, token, cfg = {}) {
   // CSV by default: on a 1,082-field instrument a JSON flat export repeats every
@@ -434,17 +436,44 @@ async function build() {
   // Set REDCAP_SEQUENTIAL=true to go back to one at a time if REDCap rate-limits.
   const sequential = String(process.env.REDCAP_SEQUENTIAL || 'false') === 'true';
 
+  // A wall-clock budget for the whole function, separate from each source's own
+  // deadline.
+  //
+  // Netlify kills a synchronous function at 10 s on the entry plan and 26 s above
+  // it. When that happens the platform returns a bare 502 and nothing we know about
+  // the failure reaches the browser. So we stop ourselves first, with whatever has
+  // come back by then: one slow project no longer takes down a fast one, and a
+  // partial answer with real data beats a 502 and demo numbers.
+  const budgetMs = Number(process.env.FUNCTION_BUDGET_MS || 9000);
+  const timedOut = Symbol('timed-out');
+
   const fetched = [];
   if (sequential) {
+    const deadline = Date.now() + budgetMs;
     for (const config of sources) {
+      if (Date.now() >= deadline) {
+        fetched.push({ config, error: new Error(`Not attempted: the ${budgetMs} ms budget was already spent.`) });
+        continue;
+      }
       try { fetched.push({ config, records: await redcapExport(config.url, config.token, config) }); }
       catch (e) { fetched.push({ config, error: e }); }
     }
   } else {
+    let budgetTimer;
+    const budget = new Promise(r => { budgetTimer = setTimeout(() => r(timedOut), budgetMs); });
     const settled = await Promise.all(sources.map(config =>
-      redcapExport(config.url, config.token, config)
-        .then(records => ({ config, records }))
-        .catch(error => ({ config, error }))));
+      Promise.race([
+        redcapExport(config.url, config.token, config)
+          .then(records => ({ config, records }))
+          .catch(error => ({ config, error })),
+        budget.then(() => ({
+          config,
+          error: new Error(
+            `Still exporting when the function's ${budgetMs} ms budget ran out. ` +
+            `This project is too slow to serve live; freeze it with "npm run archive".`)
+        }))
+      ])));
+    clearTimeout(budgetTimer);
     fetched.push(...settled);
   }
 
@@ -512,6 +541,10 @@ async function build() {
 
   return {
     payload: merged,
+    partial: perSource.length < sources.length,
+    sourcesMissing: sourceDiagnostics
+      .filter(s => s.error)
+      .map(s => ({ dataset: s.dataset, label: s.datasetLabel, error: s.error })),
     diagnostics: {
       sourcesConfigured: sources.length,
       sourcesRead: perSource.length,
@@ -538,14 +571,23 @@ exports.handler = async function (event) {
   const q = event.queryStringParameters || {};
   const ttl = Number(process.env.CACHE_TTL_SECONDS || 300) * 1000;
 
+  // A partial answer is held briefly, not for the full five minutes: the missing
+  // project may simply have been slow this once, and caching the hole would mean a
+  // refresh could not heal it.
+  const effectiveTtl = cache.partial ? Math.min(ttl, 30000) : ttl;
+
   try {
-    if (!cache.payload || Date.now() - cache.at > ttl || q.refresh === '1') {
-      const { payload, diagnostics } = await build();
-      cache = { at: Date.now(), payload, diagnostics };
+    if (!cache.payload || Date.now() - cache.at > effectiveTtl || q.refresh === '1') {
+      const { payload, diagnostics, partial, sourcesMissing } = await build();
+      cache = { at: Date.now(), payload, diagnostics, partial, sourcesMissing };
     }
-    const body = q.diagnostics === '1'
-      ? { ...cache.payload, diagnostics: cache.diagnostics }
-      : cache.payload;
+    // partial travels with the data, not only with ?diagnostics=1: the dashboard has
+    // to be able to say which project is missing from what it is showing.
+    const body = {
+      ...cache.payload,
+      ...(cache.partial ? { partial: true, sourcesMissing: cache.sourcesMissing } : {}),
+      ...(q.diagnostics === '1' ? { diagnostics: cache.diagnostics } : {})
+    };
     return { statusCode: 200, headers, body: JSON.stringify(body) };
   } catch (err) {
     const notConfigured = err.code === 'not_configured';

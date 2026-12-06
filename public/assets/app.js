@@ -525,6 +525,11 @@ function renderReportView(startTs) {
 }
 
 /** The badge, the timestamp and the failure banner. Called on load and after a refresh. */
+/** Server-supplied text goes through here before it reaches innerHTML. */
+const esc = s => String(s == null ? '' : s)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
 function sourceLine() {
   const badge = $('srcBadge');
   if (DB.source === 'redcap') {
@@ -548,7 +553,7 @@ function sourceLine() {
   if (DB.liveError) {
     $('srcWarn').hidden = false;
     $('srcWarn').innerHTML = `<b>Live REDCap data could not be loaded, so this is not your data.</b> ` +
-      `${DB.liveError}. Open <code>/api/health</code> — it probes each REDCap project ` +
+      `${esc(DB.liveError)}. Open <code>/api/health</code> — it probes each REDCap project ` +
       `in about a second and names the cause.`;
     $('about').hidden = false;
     $('aboutToggle').setAttribute('aria-expanded', 'true');
@@ -566,6 +571,20 @@ function sourceLine() {
       '<b>Clear cache and deploy site</b> — environment variables are read at build time, ' +
       'so an existing deploy will not pick them up. <code>/api/health</code> confirms ' +
       'whether they arrived.';
+    $('about').hidden = false;
+    $('aboutToggle').setAttribute('aria-expanded', 'true');
+  } else if (DB.partialSources && DB.partialSources.length) {
+    // Live data arrived, but a project is missing from it. Showing this quietly
+    // would be the worst outcome: real figures that look complete and are not.
+    const names = DB.partialSources.map(s => s.label || s.dataset).join(', ');
+    $('srcWarn').hidden = false;
+    $('srcWarn').className = 'callout warn';
+    $('srcWarn').innerHTML =
+      `<b>Showing live data without ${names}.</b> That project did not finish exporting ` +
+      `inside the function's budget, so everything below excludes it. ` +
+      `<code>${esc(DB.partialSources[0].error || '')}</code> ` +
+      `Freeze the slow project with <code>npm run archive</code> and serve it as a static ` +
+      `file, or raise <code>FUNCTION_BUDGET_MS</code> if your Netlify plan allows 26s functions.`;
     $('about').hidden = false;
     $('aboutToggle').setAttribute('aria-expanded', 'true');
   } else {
@@ -722,9 +741,11 @@ async function init() {
 
   // Last line of defence. Every individual request has its own deadline, but a bug
   // in any one of them must not be able to leave the page on its spinner: whatever
-  // happens, something renders within 30 seconds and says what went wrong.
+  // happens, something renders and says what went wrong. It must sit outside the sum
+  // of the deadlines in data.js (20 + 10 + 5), or it fires on a slow network and
+  // hides the real answer.
   const watchdog = new Promise(resolve => setTimeout(
-    () => resolve({ __watchdog: true }), 30000));
+    () => resolve({ __watchdog: true }), 40000));
 
   DB = await Promise.race([
     loadData(msg => {
