@@ -39,6 +39,10 @@ const css = read('assets/styles.css');
  * instantly instead of spending its network timeouts discovering there is no server.
  */
 const shim = `(function () {
+  // One file, no server: this copy cannot reach REDCap however it is configured.
+  // The flag makes the page say exactly that instead of offering Netlify advice
+  // that does not apply to it.
+  window.__SAPNET_PREVIEW__ = true;
   var TAXA = ${JSON.stringify(taxa)};
   var real = window.fetch ? window.fetch.bind(window) : null;
   function reply(body, status, type) {
@@ -73,7 +77,11 @@ if (html.includes('/assets/bundle.js')) {
 }
 
 html = html.replace('<div class="tagline">',
-  '<div class="tagline" data-standalone="1">Standalone single-file build &middot; demo data only &middot; ');
+  // Not "demo data only" any more: this build loads REDCap exports from a file, so
+  // the claim would be wrong the moment someone does, and wrong in a way that makes
+  // real figures look fake.
+  '<div class="tagline" data-standalone="1">Standalone single-file build &middot; ' +
+  'no API &mdash; load a REDCap export to see your data &middot; ');
 
 const OUT = join(HERE, '..', 'SAPNET-dashboard-standalone.html');
 writeFileSync(OUT, html);
@@ -82,4 +90,5 @@ const kb = (html.length / 1024).toFixed(0);
 console.log(`Wrote ${OUT}`);
 console.log(`  ${kb} KB, one file, no dependencies`);
 console.log('  Opens by double-clicking; also deploys as a drag-and-drop one-file site.');
-console.log('  Demo data only — it cannot reach REDCap.');
+console.log('  Cannot call the REDCap API (no server), but "Load REDCap export…"');
+console.log('  reads your own CSV exports, so this one file is a working dashboard.');

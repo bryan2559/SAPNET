@@ -40,6 +40,59 @@ netlify deploy --prod
 
 ---
 
+## Two ways to get data in
+
+There are two routes, and they produce identical figures because they run the same
+conversion code (`netlify/functions/lib/dispatch.js`):
+
+| | **Load a file** | **The API** |
+|---|---|---|
+| What you do | Download an export from REDCap, press **Load REDCap export…** | Set tokens in Netlify |
+| Needs a deployment | No | Yes |
+| Needs a token in Netlify | No | Yes |
+| Needs the export to be fast | No | Yes — it must finish in ~9 s |
+| Works offline / from the one-file build | Yes | No |
+| Updates on its own | No — reload the file | Yes, on **Refresh** |
+
+**Start with the file route.** It has no moving parts, so if the dashboard will not
+show your data, it tells you whether the problem is your REDCap export or your
+Netlify configuration — and in the meantime you have a working dashboard.
+
+### Loading an export from a file
+
+1. In REDCap, open the project and go to **Data Exports, Reports, and Stats**.
+2. Export **All data**, as **CSV / Microsoft Excel (raw data)**. Raw, not labels:
+   the adapters read REDCap's codes, and a labelled export loses them.
+3. Do the same for the other project.
+4. In the dashboard, press **Load REDCap export…** and select both files at once.
+
+The dashboard works out which project each file is from its columns, converts it,
+and merges them — prospective data wins wherever the two overlap, exactly as the API
+route merges them. It then reports what each file contributed:
+
+> prospective-export.csv (5 KB) → Prospective (grid): 168 site-days across 3 sites,
+> 2026-07-06 to 2026-08-30.
+> retrospective-export.csv (812 KB) → Retrospective archive: 2 240 site-days across
+> 4 sites, 2019-08-12 to 2021-02-21.
+
+Read that line before trusting the figures. It is there to catch a file silently
+read as the wrong instrument, or covering half the range you expected.
+
+Nothing is uploaded: the file is read in the browser with the `FileReader` API and
+there is no request anywhere in `public/assets/import.js`. The converted result is
+kept in the browser's IndexedDB so it survives a refresh, on that machine and in that
+browser only; **Forget loaded files** deletes it and puts the dashboard back on the
+API. Export as a user whose REDCap rights exclude identifiers and nothing identifying
+is in the file to begin with.
+
+If a file is refused, the message says why — the usual causes are a labelled export
+instead of a raw one, and an export with some instruments deselected, which produces
+sampling days with no counts on them. One bad file among several does not block the
+others: the good ones load and the bad one is listed as not used.
+
+This route also makes `SAPNET-dashboard-standalone.html` a real dashboard rather than
+a demo. One file on a laptop, two exports, no server, no deployment, no network.
+
 ## Connect it to REDCap
 
 The dashboard reads **both** SAPNET schemas and detects which one it is talking to
@@ -324,6 +377,57 @@ usual reason a full export does not finish in time.
 
 No token, or any part of one, appears in the response.
 
+### The API returns 404 or demo data: find out which fault it is
+
+Open **`/check.html`** on the deployed site. The top of that page now names the fault
+outright, because three cheap requests separate causes that used to look identical:
+
+| `/api/health` | `/.netlify/functions/health` | `/netlify.toml` | What it means |
+|---|---|---|---|
+| 404 | **200** | page | The functions work; `netlify.toml` is not being read |
+| 404 | 404 | page | No functions were ever built |
+| 200 | 200 | page | The deployment is fine; it is the tokens or the export |
+| any | any | **the real file** | The publish directory is the repository root |
+
+The dashboard runs the same three probes by itself whenever live data fails, and
+prints the verdict under **About this data** — so the answer is on the screen without
+anyone having to open a second page.
+
+**The commonest cause, by a long way: the base directory.** Netlify reads
+`netlify.toml` from the site's *base directory* and nowhere else. If the repository
+looks like this —
+
+```
+your-repo/
+  sapnet-dashboard/
+    netlify.toml
+    public/
+    netlify/functions/
+```
+
+— and the base directory is blank, Netlify never sees `netlify.toml`. No build
+command, no functions directory, no `/api/*` redirects. You can still get a working-
+looking site by setting the publish directory to `sapnet-dashboard/public` in the
+Netlify interface, and that is the trap: **the dashboard loads perfectly and the API
+does not exist.** Demo data, for ever, with nothing obviously broken.
+
+The fix is one field. In **Site configuration → Build & deploy → Build settings**:
+
+- **Base directory** = `sapnet-dashboard` (whatever folder holds `netlify.toml`)
+- **Build command** and **Publish directory** — leave blank, so `netlify.toml` supplies them
+- Then **Deploys → Trigger deploy → Clear cache and deploy site**
+
+The deploy log is the proof. A correct one contains:
+
+```
+Packaging Functions from netlify/functions directory:
+ - diagnostics.js
+ - health.js
+ - observations.js
+```
+
+If that block is missing, the functions were never deployed, whatever else the log says.
+
 ### Which project is too slow? `/api/health` now measures it
 
 Before changing anything, open `/api/health`. As well as checking the connection, it
@@ -339,6 +443,56 @@ the field count it estimates how long a full export would need:
 
 A `fullExportLikelyMs` over about 8000 means that project cannot be served live on any
 plan, and the archive split below is the answer rather than a larger timeout.
+
+### A project too large to export in one request
+
+This is the normal state of the retrospective archive, and it no longer needs an
+archive file or any configuration. Put both projects in `REDCAP_SOURCES` and leave
+the rest alone.
+
+What happens on a page load:
+
+1. **Narrowing, but never on the critical path.** The function asks REDCap for the
+   project's field names to identify its schema, so the retrospective export can
+   request the ten columns its adapter reads instead of every column. That probe is
+   **never awaited before an export**: on a cold start the export goes out at once,
+   unnarrowed, while the probe fills a cache for the requests that follow. An
+   earlier version did await it, which spent two seconds of a nine-second budget
+   before the export began and broke a prospective export that had been finishing
+   at eight. If a narrowed export ever returns records but no site-days, the field
+   list is discarded and the next request exports every column.
+2. **First answer wins.** The function returns as soon as any project has finished
+   and a short grace period (`FIRST_ANSWER_MS`, 2500) has passed. The current week
+   is on screen in about a second; it is never held back by a project that is going
+   to spend the whole budget failing.
+3. **The large project is read in pieces.** It comes back flagged `chunkable`. The
+   dashboard then asks `/api/observations?plan=1&source=<KEY>` for the record ids
+   and how they split, and POSTs one request per chunk, three at a time. Each chunk
+   is a complete payload in the ordinary shape, so chunks merge with the same code
+   that merges projects.
+4. **The page fills in behind you.** Each chunk is merged and rendered as it lands,
+   with progress beside the source badge. Your selected site and week are left
+   alone — history arriving must not snatch the page away from someone reading it.
+
+Measured against a project of 18 500 records across 15 fields, where a whole-project
+export times out at 8.5 s: the plan takes 1.8 s, each of the 16 chunks about 1.1 s,
+and the reconstructed dataset is identical to the one the whole-project export would
+have produced — 3 700 site-days either way.
+
+A chunk that fails is a gap, not a failure: the others still load and the dashboard
+says *"1 of 14 pieces did not load, so its history has gaps"* rather than quietly
+showing a short series.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `REDCAP_CHUNK_SIZE` | 1200 | Records per chunk. Lower it if a chunk times out |
+| `FIRST_ANSWER_MS` | 2500 | Grace period before answering with whatever has arrived |
+| `SHAPE_PROBE_MS` | 2500 | Cap on the field-name probe, also capped at a third of the budget |
+| `REDCAP_IDS_TIMEOUT_MS` | 15000 | Deadline for the record-id export behind `?plan=1` |
+
+The record identifier is discovered from the project rather than assumed to be
+`record_id`, because REDCap lets a project name its first field anything and asking
+for a field that does not exist fails the whole export.
 
 ### A 502 from /api/observations: the export is too slow
 

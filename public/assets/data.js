@@ -103,6 +103,12 @@ async function taxonReference() {
  */
 const LIVE_TIMEOUT_MS = 20000;
 
+// The plan is one small export of a single column; a chunk is a slice sized to come
+// back well inside the function's budget. Both are generous against their expected
+// cost, because a retry costs more than waiting.
+const PLAN_TIMEOUT_MS = 25000;
+const CHUNK_TIMEOUT_MS = 25000;
+
 export async function loadData(onStatus = () => {}, opts = {}) {
   onStatus('Contacting REDCap…');
   const started = Date.now();
@@ -242,6 +248,108 @@ function mergeSources(archive, live) {
 }
 
 /** Add the lookups the views need, without changing the wire format. */
+/**
+ * Read a project that is too large to export in one request.
+ *
+ * The function hands back a plan — the record ids and how they split — and then one
+ * request per chunk. Each chunk converts to a payload in the ordinary shape, so the
+ * pieces merge with the same code that merges projects.
+ *
+ * Chunks are fetched a few at a time. All of them at once would open sixteen
+ * connections to a shared institutional REDCap, which is rude and tends to be
+ * throttled; one at a time wastes the latency. Three is a compromise that keeps a
+ * 16-chunk project to about six rounds.
+ *
+ * `onProgress` is called after each chunk so the page can fill in as it arrives: a
+ * history that takes twenty seconds is fine as long as nothing is waiting on it.
+ */
+export async function loadChunked(sourceKey, onProgress = () => {}, opts = {}) {
+  const concurrency = opts.concurrency || 3;
+
+  const planRes = await fetchWithTimeout(
+    `/api/observations?plan=1&source=${encodeURIComponent(sourceKey)}`,
+    PLAN_TIMEOUT_MS, { headers: { Accept: 'application/json' } });
+  if (!planRes.ok) {
+    const e = await planRes.json().catch(() => ({}));
+    throw new Error(e.message || `Could not plan the export: HTTP ${planRes.status}`);
+  }
+  const plan = await planRes.json();
+  if (!plan.ids || !plan.ids.length) throw new Error(`${sourceKey} has no records.`);
+
+  const slices = [];
+  for (let i = 0; i < plan.ids.length; i += plan.chunkSize) {
+    slices.push(plan.ids.slice(i, i + plan.chunkSize));
+  }
+
+  const payloads = [];
+  let done = 0;
+  let failed = 0;
+
+  async function worker(queue) {
+    while (queue.length) {
+      const ids = queue.shift();
+      try {
+        const res = await fetchWithTimeout('/api/observations', CHUNK_TIMEOUT_MS, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ source: sourceKey, ids })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        payloads.push(await res.json());
+      } catch (e) {
+        // One failed chunk is a hole in the history, not a failure of the load.
+        // Report it and keep going: 15 of 16 chunks is worth having.
+        failed++;
+        console.warn(`Chunk failed for ${sourceKey}:`, e.message);
+      }
+      onProgress(++done, slices.length, failed);
+    }
+  }
+
+  const queue = slices.slice();
+  await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) },
+    () => worker(queue)));
+
+  if (!payloads.length) throw new Error(`Every chunk of ${sourceKey} failed.`);
+  return { payload: combineChunks(payloads), chunks: slices.length, failed };
+}
+
+/** Fold chunk payloads into one. Chunks never overlap, so there is nothing to resolve. */
+function combineChunks(payloads) {
+  const base = payloads[0];
+  const observations = [];
+  const taxa = new Map();
+  for (const p of payloads) {
+    observations.push(...p.observations);
+    for (const t of p.taxa || []) if (!taxa.has(Number(t.code))) taxa.set(Number(t.code), t);
+  }
+  observations.sort((a, b) => a.site.localeCompare(b.site) || a.date.localeCompare(b.date));
+
+  const siteDays = observations.length;
+  return {
+    ...base,
+    observations,
+    taxa: [...taxa.values()].sort((a, b) => a.code - b.code),
+    sites: [...new Set(observations.map(o => o.site))].sort(),
+    datasets: (base.datasets || []).map(d => ({ ...d, siteDays })),
+    chunk: undefined
+  };
+}
+
+/**
+ * Index a payload that did not come from loadData — one converted from a file in
+ * the browser. Same indexing, same shape out, so nothing downstream can tell the
+ * difference between a file-loaded dataset and an API-loaded one.
+ */
+export async function indexPayload(payload) {
+  const db = await index(payload);
+  db.source = payload.source;
+  db.importedFiles = payload.importedFiles || null;
+  db.importProblems = payload.importProblems || null;
+  db.importedAt = payload.importedAt || null;
+  return db;
+}
+
 async function index(d) {
   const ref = await taxonReference();
   const taxaByCode = new Map(d.taxa.map(t => {

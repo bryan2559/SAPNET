@@ -301,8 +301,21 @@ function looksRetrospective(records) {
     (keys.has('new_group') || keys.has('old_category'));
 }
 
+/**
+ * Every field this adapter reads, and nothing else.
+ *
+ * REDCap exports all fields unless told otherwise. On a project with one row per
+ * observation that is the difference between a payload a serverless function can
+ * carry and one it cannot, and the columns beyond these are never looked at.
+ *
+ * record_id is first because REDCap requires the record identifier in any fields[]
+ * export, and because the chunked export reads the id column on its own.
+ */
+const FIELDS = ['record_id', 'site_location', 'old_category', 'new_group',
+  'classification', 'common_name', 'count', 'day_number', 'week_number', 'day_date'];
+
 module.exports = {
-  transformRetrospective, looksRetrospective,
+  transformRetrospective, looksRetrospective, FIELDS,
   // exported for tests and for the mapping-helper script
   norm, resolveTaxon, resolveSite
 };

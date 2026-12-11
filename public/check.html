@@ -14,7 +14,17 @@
     Each piece of the site, tested on its own. This page uses no modules and no
     imports, so it still reports even when the dashboard itself will not start.
   </p>
+  <div id="verdict" hidden></div>
   <div id="out"><p class="muted">Running…</p></div>
+
+  <p id="copywrap">
+    <button id="copy" hidden>Copy report</button>
+    <span class="muted">Everything above, as text — including the raw
+      <code>/api/health</code> reply, with anything token-shaped masked.</span>
+  </p>
+  <textarea id="report" hidden rows="12" readonly
+    aria-label="Diagnostic report, ready to copy"></textarea>
+
   <div id="done" hidden>
     <h2>Reading the result</h2>
     <ul>
@@ -33,6 +43,11 @@
       <li><b>Everything passes</b> — the dashboard should load. If it still does not,
         the browser is holding a stale cached page: hard-refresh.</li>
     </ul>
+    <p><b>Whatever this page says, you are not stuck.</b> On the dashboard, press
+      <b>Load REDCap export…</b> and choose the CSV files from REDCap's
+      <b>Data Exports, Reports, and Stats</b> page (All data, raw values). That route
+      uses none of the things tested above — no functions, no tokens, no deployment —
+      and shows the same figures the API would.</p>
     <p><a href="/">Back to the dashboard</a></p>
   </div>
 </main>

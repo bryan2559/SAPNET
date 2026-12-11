@@ -1,4 +1,5 @@
-import { loadData, BANDNAME } from './data.js';
+import { loadData, BANDNAME, indexPayload, loadChunked } from './data.js';
+import { importFiles, saveImported, loadImported, forgetImported } from './import.js';
 import {
   DAY, CAT, STACK, fmt, catTotal, byCat, tape, tapeScale, stackedBars, lineByCat,
   longSeries, seasonalOverlay, calendarYears, taxonTable, seasonTable, ledger, legend
@@ -525,6 +526,341 @@ function renderReportView(startTs) {
 }
 
 /** The badge, the timestamp and the failure banner. Called on load and after a refresh. */
+/**
+ * Pull in any project that was too large to export in one request.
+ *
+ * The current week is what people open the dashboard for, and it comes from the
+ * small live project in under a second. Years of history are worth waiting for but
+ * not worth waiting on, so they arrive afterwards and the page updates in place —
+ * rather than the whole dashboard blocking on the slowest thing it needs.
+ */
+async function fillInChunkedSources() {
+  const pending = (DB.partialSources || []).filter(s => s.chunkable && s.key);
+  if (!pending.length) return;
+
+  const note = $('srcNote');
+  const base = note ? note.textContent : '';
+
+  for (const src of pending) {
+    try {
+      const { payload, chunks, failed } = await loadChunked(src.key, (done, total) => {
+        if (note) {
+          note.textContent = `${base} · loading ${src.label || src.key}: ` +
+            `${done} of ${total}`;
+        }
+      });
+
+      // Merge into what is already on screen. The chunked project is history, so it
+      // fills gaps rather than replacing the live project: a site-day that exists in
+      // both is the live one, which is the same precedence the function applies.
+      const merged = mergeIntoDB(payload);
+      DB = await indexPayload(merged);
+      DB.partialSources = (DB.partialSources || [])
+        .filter(s => s.key !== src.key);
+
+      if (failed) {
+        DB.chunkWarning = `${failed} of ${chunks} pieces of ${src.label || src.key} ` +
+          `did not load, so its history has gaps. Refresh to try those pieces again.`;
+      }
+
+      restateAfterImport({ keepView: true });
+      if (note) note.textContent = base;
+    } catch (e) {
+      console.warn(`Could not load ${src.key} in chunks:`, e);
+      if (note) note.textContent = base;
+      const w = $('srcWarn');
+      if (w) {
+        w.hidden = false;
+        w.className = 'callout warn';
+        w.innerHTML = `<b>${esc(src.label || src.key)} could not be loaded.</b> ` +
+          `Reading it in pieces failed: <code>${esc(e.message || e)}</code>`;
+      }
+    }
+  }
+}
+
+/**
+ * Fold a newly arrived payload into the dataset on screen, without losing what is
+ * already there. Existing site-days win, because they came from the live project.
+ */
+function mergeIntoDB(incoming) {
+  const byKey = new Map();
+  for (const o of incoming.observations) byKey.set(`${o.site}|${o.date}`, o);
+  for (const arr of DB.bySite.values()) {
+    for (const o of arr) byKey.set(`${o.site}|${o.date}`, o);     // live wins
+  }
+
+  const taxa = new Map();
+  for (const t of [...(incoming.taxa || []), ...(DB.taxa || [])]) {
+    if (!taxa.has(Number(t.code))) taxa.set(Number(t.code), t);
+  }
+
+  const datasets = [...(DB.datasets || [])];
+  for (const d of incoming.datasets || []) {
+    if (!datasets.some(x => x.dataset === d.dataset)) datasets.push(d);
+  }
+
+  const observations = [...byKey.values()]
+    .sort((a, b) => a.site.localeCompare(b.site) || a.date.localeCompare(b.date));
+
+  return {
+    source: 'redcap',
+    schema: 'mixed',
+    generatedAt: DB.generatedAt || new Date().toISOString(),
+    conversionFactor: DB.conversionFactor ?? incoming.conversionFactor ?? null,
+    conversionFactorsInUse: DB.conversionFactorsInUse || incoming.conversionFactorsInUse || [],
+    conversionBasis: DB.conversionBasis || incoming.conversionBasis || null,
+    provisional: Boolean(DB.provisional || incoming.provisional),
+    provisionalReason: [DB.provisionalReason, incoming.provisionalReason]
+      .filter(Boolean).join(' ') || null,
+    datasets,
+    boundaries: [...(DB.boundaries || []), ...(incoming.boundaries || [])],
+    sites: [...new Set(observations.map(o => o.site))].sort(),
+    categories: DB.categories || incoming.categories,
+    taxa: [...taxa.values()].sort((a, b) => a.code - b.code),
+    observations
+  };
+}
+
+/**
+ * When the live connection fails, find out why and say so on the page.
+ *
+ * "Open /api/health and read it" has been asked for several times and has not
+ * happened, which is fair: it is a request to go and do diagnostics by hand. The
+ * page can run them itself in about a second, and a verdict printed here can be
+ * photographed and sent, which is how people actually report what they are seeing.
+ *
+ * Never fires in a preview build, where there is no server to diagnose.
+ */
+async function showDeployVerdict() {
+  if (typeof window !== 'undefined' && window.__SAPNET_PREVIEW__) return;
+  const el = $('deployVerdict');
+  if (!el) return;
+
+  let r;
+  try {
+    const { runDeployProbes } = await import('./deploy-probe.js');
+    r = await runDeployProbes();
+  } catch (e) {
+    return;                       // diagnosis is a bonus; never break the page for it
+  }
+  if (DB.source === 'redcap' || DB.source === 'import') return;   // fixed meanwhile
+
+  const v = r.verdict;
+  el.hidden = false;
+  el.className = v.cause === 'working' ? 'callout ok' : 'callout warn';
+  el.innerHTML =
+    `<b>${esc(v.title)}</b>` +
+    `<p style="margin:8px 0 0">${esc(v.detail)}</p>` +
+    `<p style="margin:12px 0 4px"><b>To fix it</b></p>` +
+    `<ol style="margin:0;padding-left:20px">` +
+    v.fix.map(f => `<li style="margin-bottom:4px">${esc(f)}</li>`).join('') +
+    `</ol>` +
+    `<p class="muted" style="margin:12px 0 0;font-size:12px">Probe results — ` +
+    `<code>/api/health</code> ${probeWord(r.api)}, ` +
+    `<code>/.netlify/functions/health</code> ${probeWord(r.direct)}, ` +
+    `<code>/netlify.toml</code> ${probeWord(r.toml)}.</p>`;
+
+  $('about').hidden = false;
+  $('aboutToggle').setAttribute('aria-expanded', 'true');
+}
+
+const probeWord = p => p.status === 0 ? `no answer (${esc(p.error || 'failed')})`
+  : `HTTP ${p.status}${p.ms ? ` in ${p.ms} ms` : ''}`;
+
+/**
+ * The conversion basis and the provisional caveat. Both describe the dataset in
+ * view, so both have to be rewritten when the dataset changes — after an import
+ * they were still describing the demo data, including the word "Demonstration".
+ */
+function basisNotes() {
+  const basis = $('basisNote');
+  if (DB.conversionBasis) {
+    basis.hidden = false;
+    basis.textContent = DB.conversionBasis;
+    basis.className = (DB.conversionFactorsInUse || []).length > 1
+      ? 'callout warn' : 'callout ok';
+  } else basis.hidden = true;
+
+  // Its own element: srcWarn carries the connection status, and the two used to
+  // overwrite each other, so whichever ran last silently won.
+  const prov = $('provNote');
+  if (DB.provisional && DB.provisionalReason) {
+    prov.hidden = false;
+    prov.textContent = DB.provisionalReason;
+  } else prov.hidden = true;
+}
+
+/**
+ * Coverage line: a series that is loaded but out of view must not look like a
+ * failure. It has to be recomputed whenever DB changes, not only at startup — after
+ * an import it was still describing the demo data it replaced.
+ */
+function coverageLine() {
+  const per = new Map();
+  for (const arr of DB.bySite.values()) for (const o of arr) {
+    const k = o.datasetLabel || 'Data';
+    const e = per.get(k) || { lo: o.ts, hi: o.ts, n: 0 };
+    e.lo = Math.min(e.lo, o.ts); e.hi = Math.max(e.hi, o.ts); e.n++;
+    per.set(k, e);
+  }
+  $('spanNote').innerHTML = per.size ? '· ' + [...per.entries()].map(([k, e]) =>
+    `${k} ${new Date(e.lo).toISOString().slice(0, 4)}–${new Date(e.hi).toISOString().slice(0, 4)} ` +
+    `(${e.n.toLocaleString('en-ZA')} site-days)`).join(' · ') : '';
+}
+
+/* ----------------------------------------------- loading REDCap from a file */
+
+const KB = n => n < 1024 * 1024
+  ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+
+/**
+ * Report what each file turned into.
+ *
+ * "Loaded 2 files" is not enough to trust a dataset with. A person checking this
+ * needs to see that the retrospective file really did come in as the retrospective
+ * archive, covering the years they expect — a file silently read as the wrong
+ * instrument, or covering half the range, is exactly the failure this has to catch.
+ */
+function importSummary(db) {
+  const files = db.importedFiles || [];
+  const rows = files.map(f =>
+    `<li><b>${esc(f.file)}</b> (${KB(f.bytes)}) → ${esc(f.label)}: ` +
+    `${f.siteDays.toLocaleString('en-ZA')} site-days across ${f.sites} site` +
+    `${f.sites === 1 ? '' : 's'}, ${esc(f.from)} to ${esc(f.to)}.</li>`).join('');
+  const bad = (db.importProblems || []).map(p =>
+    `<li><b>${esc(p.file)}</b> — ${esc(p.error)}</li>`).join('');
+  return `<b>Showing data you loaded from ${files.length} file${files.length === 1 ? '' : 's'}.</b>` +
+    `<ul style="margin:8px 0 0;padding-left:20px">${rows}</ul>` +
+    (bad ? `<p style="margin:10px 0 0"><b>Not used:</b></p>` +
+           `<ul style="margin:6px 0 0;padding-left:20px">${bad}</ul>` : '') +
+    `<p style="margin:10px 0 0">This is kept in this browser only. ` +
+    `<b>Forget loaded files</b> removes it and puts the dashboard back on the API.</p>`;
+}
+
+function wireImport() {
+  const input = $('fileInput');
+  const open = $('loadFiles');
+  const forget = $('forgetFiles');
+  if (!input || !open) return;
+
+  const loaded = Boolean(DB && DB.importedFiles);
+  if (forget) forget.hidden = !loaded;
+  // Refresh re-exports from REDCap; against a loaded file there is nothing for it
+  // to do, and leaving it live would suggest the file could go stale on its own.
+  // Also hidden in a build with no server behind it, where it could never work.
+  const refresh = $('refresh');
+  if (refresh) {
+    refresh.hidden = loaded ||
+      (typeof window !== 'undefined' && Boolean(window.__SAPNET_PREVIEW__));
+  }
+  if (loaded) {
+    $('importNote').hidden = false;
+    $('importNote').className = 'callout ok';
+    $('importNote').innerHTML = importSummary(DB);
+    $('about').hidden = false;
+    $('aboutToggle').setAttribute('aria-expanded', 'true');
+  }
+
+  open.onclick = () => input.click();
+  input.onchange = async () => {
+    const files = Array.from(input.files || []);
+    input.value = '';                       // so the same file can be chosen again
+    if (!files.length) return;
+
+    const note = $('importNote');
+    note.hidden = false;
+    note.className = 'callout';
+    note.textContent = `Reading ${files.length} file${files.length === 1 ? '' : 's'}…`;
+    $('about').hidden = false;
+    $('aboutToggle').setAttribute('aria-expanded', 'true');
+
+    try {
+      // Converting tens of thousands of records blocks the thread; let the browser
+      // paint the message above before it stops responding.
+      await new Promise(r => setTimeout(r, 30));
+      const payload = await importFiles(files, { factor: DB && DB.conversionFactor });
+      const db = await indexPayload(payload);
+
+      let keptWarning = '';
+      try { await saveImported(payload); }
+      catch (e) { keptWarning = String(e.message || e); }
+
+      DB = db;
+      restateAfterImport();
+      if (keptWarning) {
+        note.className = 'callout warn';
+        note.innerHTML = importSummary(DB) + `<p style="margin:10px 0 0">${esc(keptWarning)}</p>`;
+      }
+    } catch (e) {
+      note.className = 'callout warn';
+      note.innerHTML = `<b>Nothing could be read from ` +
+        `${files.length === 1 ? 'that file' : 'those files'}.</b>` +
+        `<ul style="margin:8px 0 0;padding-left:20px">` +
+        String(e.message || e).split('\n').map(l => `<li>${esc(l)}</li>`).join('') +
+        `</ul><p style="margin:10px 0 0">In REDCap: <b>Data Exports, Reports, and ` +
+        `Stats</b> → <b>All data</b> → export as <b>CSV (raw data)</b>. ` +
+        `Labels instead of raw values is the usual cause.</p>`;
+    }
+  };
+
+  if (forget) forget.onclick = async () => {
+    forget.disabled = true;
+    try { await forgetImported(); } catch (e) { /* removing it is best-effort */ }
+    location.reload();
+  };
+}
+
+/**
+ * After an import the whole dataset has changed underneath the page: different
+ * sites, a different date range, and an anchor that may now point outside the data.
+ * Re-seed the controls rather than re-render against stale state.
+ */
+function restateAfterImport(opts = {}) {
+  // keepView: the dataset grew underneath someone who is reading it. Moving their
+  // week or their site would be the dashboard snatching the page away, so history
+  // arriving in the background leaves the view exactly where they left it.
+  const keep = Boolean(opts.keepView);
+
+  const sel = $('siteSel');
+  const wantSite = keep && DB.sites.includes(state.site) ? state.site : DB.sites[0];
+  sel.innerHTML = '';
+  DB.sites.forEach(s => {
+    const o = document.createElement('option'); o.value = o.textContent = s; sel.append(o);
+  });
+  state.site = wantSite;
+  sel.value = state.site;
+
+  if (!keep) {
+    let newest = null;
+    for (const arr of DB.bySite.values()) {
+      const l = arr.length ? arr[arr.length - 1] : null;
+      if (l && (!newest || l.ts > newest)) newest = l.ts;
+    }
+    state.anchor = new Date(newest || Date.now());
+  }
+
+  const dsSel = $('dsSel');
+  if (dsSel) {
+    const wantDs = keep ? state.dataset : 'all';
+    dsSel.innerHTML = '<option value="all">All</option>';
+    for (const d of (DB.datasets || [])) {
+      const o = document.createElement('option');
+      o.value = d.dataset; o.textContent = d.label; dsSel.append(o);
+    }
+    $('dsField').hidden = !(DB.datasets && DB.datasets.length > 1);
+    const exists = [...dsSel.options].some(o => o.value === wantDs);
+    state.dataset = exists ? wantDs : 'all';
+    dsSel.value = state.dataset;
+  }
+
+  wireImport();
+  coverageLine();
+  basisNotes();
+  sourceLine();
+  render();
+}
+
 /** Server-supplied text goes through here before it reaches innerHTML. */
 const esc = s => String(s == null ? '' : s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;')
@@ -537,6 +873,12 @@ function sourceLine() {
     badge.textContent = DB.datasets && DB.datasets.length > 1
       ? `Live REDCap · ${DB.datasets.length} projects`
       : `Live REDCap · ${DB.schema} schema`;
+  } else if (DB.source === 'import') {
+    // Real REDCap data that arrived by file rather than by API. It must not read as
+    // "demo", and it must not read as "live" either — it is as current as the export.
+    badge.className = 'badge live';
+    badge.textContent = `REDCap export · ${(DB.importedFiles || []).length} file` +
+      `${(DB.importedFiles || []).length === 1 ? '' : 's'}`;
   } else if (DB.source === 'file') {
     badge.className = 'badge'; badge.textContent = 'Committed dataset';
   } else {
@@ -545,19 +887,40 @@ function sourceLine() {
 
   $('srcNote').textContent = DB.source === 'redcap'
     ? `Refreshed ${new Date(DB.generatedAt).toLocaleString('en-ZA')}`
+    : DB.source === 'import'
+      ? `Loaded ${new Date(DB.importedAt).toLocaleString('en-ZA')} — as current as the export.`
     : DB.source === 'file' ? 'Committed snapshot.'
     : 'No REDCap connection configured — showing synthetic data.';
+
+  // A copy with no backend — the hosted preview, or the one-file build opened from
+  // disk. It is demo data by construction, so say that, and do not send the viewer
+  // off to configure a Netlify site that this page is not served from.
+  if (typeof window !== 'undefined' && window.__SAPNET_PREVIEW__ && DB.source !== 'import') {
+    $('srcWarn').hidden = false;
+    $('srcWarn').className = 'callout info';
+    $('srcWarn').innerHTML =
+      '<b>This is a preview copy, showing demonstration data.</b> There is no server ' +
+      'behind this page, so it cannot call the REDCap API. ' +
+      '<b>It can still show your real data:</b> press <b>Load REDCap export…</b> and ' +
+      'choose the CSV files you downloaded from REDCap\'s Data Exports page. They are ' +
+      'read in this browser and go nowhere. For the API connection instead, use your ' +
+      'deployed Netlify site.';
+    $('about').hidden = false;
+    $('aboutToggle').setAttribute('aria-expanded', 'true');
+    return;
+  }
 
   // If a live connection was attempted and failed, say so rather than quietly
   // presenting demo numbers as though nothing had gone wrong.
   if (DB.liveError) {
     $('srcWarn').hidden = false;
     $('srcWarn').innerHTML = `<b>Live REDCap data could not be loaded, so this is not your data.</b> ` +
-      `${esc(DB.liveError)}. Open <code>/api/health</code> — it probes each REDCap project ` +
-      `in about a second and names the cause.`;
+      `${esc(DB.liveError)}. <span class="muted">Working out why…</span>`;
     $('about').hidden = false;
     $('aboutToggle').setAttribute('aria-expanded', 'true');
+    showDeployVerdict();
   } else if (DB.source === 'demo') {
+    showDeployVerdict();
     // The API answered "not configured". That is not an error, so it gets no red
     // banner — but saying only "showing synthetic data" leaves the viewer with
     // nothing to act on. Name the variables that are missing.
@@ -573,18 +936,28 @@ function sourceLine() {
       'whether they arrived.';
     $('about').hidden = false;
     $('aboutToggle').setAttribute('aria-expanded', 'true');
+  } else if (DB.chunkWarning) {
+    // Some pieces of the history did not arrive. The data on screen is real but
+    // incomplete, and that is exactly the case that must not pass silently.
+    $('srcWarn').hidden = false;
+    $('srcWarn').className = 'callout warn';
+    $('srcWarn').innerHTML = `<b>Part of the history is missing.</b> ${esc(DB.chunkWarning)}`;
+    $('about').hidden = false;
+    $('aboutToggle').setAttribute('aria-expanded', 'true');
   } else if (DB.partialSources && DB.partialSources.length) {
     // Live data arrived, but a project is missing from it. Showing this quietly
     // would be the worst outcome: real figures that look complete and are not.
     const names = DB.partialSources.map(s => s.label || s.dataset).join(', ');
+    const chunkable = DB.partialSources.filter(s => s.chunkable && s.key);
     $('srcWarn').hidden = false;
     $('srcWarn').className = 'callout warn';
-    $('srcWarn').innerHTML =
-      `<b>Showing live data without ${names}.</b> That project did not finish exporting ` +
-      `inside the function's budget, so everything below excludes it. ` +
-      `<code>${esc(DB.partialSources[0].error || '')}</code> ` +
-      `Freeze the slow project with <code>npm run archive</code> and serve it as a static ` +
-      `file, or raise <code>FUNCTION_BUDGET_MS</code> if your Netlify plan allows 26s functions.`;
+    $('srcWarn').innerHTML = chunkable.length
+      ? `<b>Showing ${names} as it loads.</b> That project is too large to export in ` +
+        `one request, so it is being read in pieces. The figures below exclude it ` +
+        `until it finishes, and the count beside the badge shows how far along it is.`
+      : `<b>Showing live data without ${names}.</b> That project did not finish exporting ` +
+        `inside the function's budget, so everything below excludes it. ` +
+        `<code>${esc(DB.partialSources[0].error || '')}</code>`;
     $('about').hidden = false;
     $('aboutToggle').setAttribute('aria-expanded', 'true');
   } else {
@@ -729,7 +1102,7 @@ function shift(dir) {
 }
 
 /** Build identity, so it is always possible to tell which version is actually live. */
-const BUILD = '2026-12-06';
+const BUILD = '2026-12-10';
 
 async function init() {
   // Tell the boot guard the module is alive, so it stops waiting to report a
@@ -747,13 +1120,31 @@ async function init() {
   const watchdog = new Promise(resolve => setTimeout(
     () => resolve({ __watchdog: true }), 40000));
 
-  DB = await Promise.race([
-    loadData(msg => {
-      const el = $('loading');
-      if (el) el.innerHTML = `<span class="spin"></span>${msg}`;
-    }),
-    watchdog
-  ]);
+  // A REDCap export loaded from a file beats everything else. It is the one source
+  // the user chose deliberately, it needs no network, and it is the way out when the
+  // API route cannot be made to work. The Forget button puts the page back on the
+  // API.
+  const kept = await loadImported();
+  if (kept) {
+    const el = $('loading');
+    if (el) el.innerHTML = '<span class="spin"></span>Reading the data you loaded…';
+    try {
+      DB = await indexPayload(kept);
+    } catch (e) {
+      console.warn('The kept import would not index; falling back.', e);
+      DB = null;
+    }
+  }
+
+  if (!DB) {
+    DB = await Promise.race([
+      loadData(msg => {
+        const el = $('loading');
+        if (el) el.innerHTML = `<span class="spin"></span>${msg}`;
+      }),
+      watchdog
+    ]);
+  }
 
   if (DB && DB.__watchdog) {
     $('loading').innerHTML =
@@ -796,33 +1187,13 @@ async function init() {
     dsSel.onchange = e => { state.dataset = e.target.value; render(); };
   }
 
-  // Coverage line: a series that is loaded but out of view must not look like a failure.
-  const per = new Map();
-  for (const arr of DB.bySite.values()) for (const o of arr) {
-    const k = o.datasetLabel || 'Data';
-    const e = per.get(k) || { lo: o.ts, hi: o.ts, n: 0 };
-    e.lo = Math.min(e.lo, o.ts); e.hi = Math.max(e.hi, o.ts); e.n++;
-    per.set(k, e);
-  }
-  if (per.size) {
-    $('spanNote').innerHTML = '· ' + [...per.entries()].map(([k, e]) =>
-      `${k} ${new Date(e.lo).toISOString().slice(0, 4)}–${new Date(e.hi).toISOString().slice(0, 4)} ` +
-      `(${e.n.toLocaleString('en-ZA')} site-days)`).join(' · ');
-  }
-
+  coverageLine();
   sourceLine();
 
-  if (DB.conversionBasis) {
-    $('basisNote').hidden = false;
-    $('basisNote').textContent = DB.conversionBasis;
-    $('basisNote').className = (DB.conversionFactorsInUse || []).length > 1 ? 'callout warn' : 'callout ok';
-  }
-  if (DB.provisional && DB.provisionalReason) {
-    // Its own element: srcWarn carries the connection status, and the two used to
-    // overwrite each other, so whichever ran last silently won.
-    $('provNote').hidden = false;
-    $('provNote').textContent = DB.provisionalReason;
-  }
+  basisNotes();
+
+  wireImport();
+  fillInChunkedSources();
 
   // The view lives in the URL hash, so a particular tab can be linked or bookmarked.
   const PERIODS = ['report', 'overview', 'week', 'month', 'quarter', 'year'];

@@ -45,6 +45,10 @@ must(`<script>\n`, `<script>\n// Hosted preview: the sandbox has no downloads an
     if (id === 'csv' || id === 'print' || id === 'reportDoc') return document.createElement('button');
     return el;
   };
+  // This copy has no serverless functions behind it and never will. Without this
+  // flag the page tells the viewer to go and set environment variables in Netlify,
+  // which is advice about a different site and has cost real time to untangle.
+  window.__SAPNET_PREVIEW__ = true;
 })();
 `, 'first script tag');
 

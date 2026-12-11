@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/assets/styles.css?v=202612060111">
+<link rel="stylesheet" href="/assets/styles.css?v=202612111140">
 </head>
 <body>
 <div id="tip" role="tooltip" aria-hidden="true"></div>
@@ -61,11 +61,17 @@
       <span id="srcNote"></span>
       <span id="spanNote" class="muted"></span>
       <button class="btn" id="aboutToggle" aria-expanded="false" aria-controls="about">About this data</button>
+      <button class="btn" id="loadFiles" title="Load a REDCap export saved to this computer">Load REDCap export…</button>
+      <button class="btn" id="forgetFiles" hidden title="Remove the loaded files from this browser">Forget loaded files</button>
+      <input type="file" id="fileInput" accept=".csv,.json,.txt,text/csv,application/json"
+             multiple hidden aria-label="REDCap export files">
     </div>
     <div id="about" hidden>
       <p id="basisNote" class="callout ok" hidden></p>
       <p id="srcWarn" class="callout warn" hidden></p>
       <p id="provNote" class="callout warn" hidden></p>
+      <p id="importNote" class="callout" hidden></p>
+      <div id="deployVerdict" class="callout warn" hidden></div>
     </div>
     <p id="joinWarn" class="callout warn" hidden></p>
 
@@ -127,6 +133,6 @@
 
 </div>
 <script src="/assets/boot.js"></script>
-<script src="/assets/bundle.js?v=202612060111"></script>
+<script src="/assets/bundle.js?v=202612111140"></script>
 </body>
 </html>

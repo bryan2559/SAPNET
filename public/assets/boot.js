@@ -14,7 +14,7 @@
  * Content-Security-Policy is script-src 'self' and inline scripts are blocked.
  */
 (function () {
-  var BOOT = '2026-12-06';
+  var BOOT = '2026-12-10';
   var started = Date.now();
   window.__sapnetBoot = { at: started, build: BOOT, errors: [] };
 
@@ -82,7 +82,12 @@
    * HTML as a module, and the page stops.
    */
   function diagnose(done) {
-    var files = ['/assets/bundle.js'];
+    // The dashboard's own file, plus the three probes that identify a misconfigured
+    // deploy. They are included here because when the bundle itself will not load,
+    // this screen is the only one the reader ever sees — the in-page diagnosis lives
+    // inside the very file that failed.
+    var files = ['/assets/bundle.js', '/netlify.toml',
+                 '/api/health?probe=0', '/.netlify/functions/health?probe=0'];
     var results = [];
     var left = files.length;
 
@@ -93,7 +98,7 @@
           var looksHtml = /^\s*(<!doctype|<html)/i.test(body);
           results.push({
             file: f, status: res.status, type: ct.split(';')[0],
-            html: looksHtml, size: body.length
+            html: looksHtml, size: body.length, body: body.slice(0, 600)
           });
         });
       }).catch(function (e) {
@@ -102,6 +107,17 @@
         if (--left === 0) done(results);
       });
     });
+  }
+
+  function find(rs, name) {
+    for (var i = 0; i < rs.length; i++) if (rs[i].file.indexOf(name) === 0) return rs[i];
+    return null;
+  }
+
+  /** A real config file, as opposed to the index page returned by the catch-all. */
+  function servesConfig(r) {
+    return r && r.status === 200 && !r.html &&
+      /publish\s*=|\[\[redirects\]\]/.test(r.body || '');
   }
 
   setTimeout(function () {
@@ -123,7 +139,9 @@
         var r = rs[i];
         var verdict = r.status === 0 ? 'could not be fetched: ' + esc(r.err)
           : r.status !== 200 ? 'HTTP ' + r.status
-          : r.html ? 'HTTP 200 but the body is <b>HTML, not JavaScript</b>'
+          : r.html ? (r.file.indexOf('/assets/') === 0
+              ? 'HTTP 200 but the body is <b>HTML, not JavaScript</b>'
+              : 'HTTP 200 but the body is the dashboard page, so this path does not exist')
           : 'OK (' + (r.size / 1024).toFixed(0) + ' KB, ' + esc(r.type) + ')';
         list += '<li style="margin-bottom:5px"><code>' + esc(r.file) + '</code> &mdash; ' + verdict + '</li>';
       }
@@ -139,7 +157,19 @@
       }
 
       var hint;
-      if (caught.some(function (m) { return /SyntaxError|Unexpected token/i.test(m); })) {
+      // Checked first: it explains the asset failures rather than being explained
+      // by them, and the fix is a Netlify setting rather than anything in the code.
+      if (servesConfig(find(rs, '/netlify.toml'))) {
+        hint = '<b>Netlify is publishing your whole repository as the website.</b> ' +
+          '<code>/netlify.toml</code> can be downloaded from the live site, which is ' +
+          'only possible when the publish directory is the repository root rather ' +
+          'than the <code>public</code> folder. That also means the build which ' +
+          'creates the serverless functions never ran. Fix it in <b>Site ' +
+          'configuration &rarr; Build &amp; deploy &rarr; Build settings</b>: set ' +
+          '<b>Base directory</b> to the folder containing <code>netlify.toml</code>, ' +
+          'clear <b>Publish directory</b> and <b>Build command</b> so the file ' +
+          'supplies them, then <b>Clear cache and deploy site</b>.';
+      } else if (caught.some(function (m) { return /SyntaxError|Unexpected token/i.test(m); })) {
         hint = 'A syntax error means this browser cannot parse the code. That usually ' +
           'means it is older than the code expects. Check the browser version, and try ' +
           'the same URL in an up-to-date Chrome, Edge, Firefox or Safari to confirm.';
